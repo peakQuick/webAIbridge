@@ -1,13 +1,12 @@
 from pathlib import Path
 from typing import Annotated
 
-import pyperclip
 import typer
 from rich.console import Console
 from rich.syntax import Syntax
 from rich.table import Table
 
-from webai_bridge.core import context, history, repair, workflow
+from webai_bridge.core import clipboard, context, history, repair, workflow
 from webai_bridge.core.applier import FileChange, Plan, apply_plan
 from webai_bridge.core.config import CONFIG_PATH, load_config
 from webai_bridge.core.session import DEFAULT_SESSION, Session, load_session, save_session
@@ -213,17 +212,17 @@ def _show_change(change: FileChange) -> None:
 
 def _paste() -> str:
     try:
-        return pyperclip.paste()
-    except pyperclip.PyperclipException as e:
-        err_console.print(f"Cannot access the clipboard: {e}", markup=False)
+        return clipboard.paste()
+    except clipboard.ClipboardError as e:
+        err_console.print(str(e), markup=False)
         raise typer.Exit(1) from None
 
 
 def _copy(text: str) -> None:
     try:
-        pyperclip.copy(text)
-    except pyperclip.PyperclipException as e:
-        err_console.print(f"Cannot access the clipboard: {e}")
+        clipboard.copy(text)
+    except clipboard.ClipboardError as e:
+        err_console.print(str(e), markup=False)
         raise typer.Exit(1) from None
 
 

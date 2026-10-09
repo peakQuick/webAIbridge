@@ -1,0 +1,50 @@
+#status {
+    height: 1;
+    background: $panel;
+    color: $text;
+    padding: 0 1;
+}
+
+#steps {
+    height: 1;
+    padding: 0 1;
+    color: $text-muted;
+}
+
+#body {
+    height: 1fr;
+}
+
+#files {
+    width: 30;
+    padding: 0 1;
+    border-right: vkey $panel;
+}
+
+#panel {
+    width: 1fr;
+    padding: 0 1;
+}
+
+#empty {
+    height: 1fr;
+    padding: 1 2;
+    color: $warning;
+}
+
+#hint {
+    height: 1;
+    padding: 0 1;
+    color: $accent;
+}
+
+HelpScreen {
+    align: center middle;
+}
+
+#help {
+    width: 70;
+    height: auto;
+    padding: 1 2;
+    background: $surface;
+}

@@ -16,9 +16,11 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest", "ruff"]
+tui = ["textual"]
 
 [project.scripts]
 wab = "webai_bridge.cli.main:app"
+wab-tui = "webai_bridge.tui.app:main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/webai_bridge"]
