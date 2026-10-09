@@ -1,90 +1,894 @@
+import time
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from textual.app import App, ComposeResult
 from textual.binding import Binding
-from textual.containers import Horizontal
+from textual.containers import Horizontal, Vertical, VerticalScroll
+from textual.markup import escape
 from textual.screen import ModalScreen, Screen
-from textual.widgets import Footer, Static
+from textual.widgets import (
+    Collapsible,
+    Footer,
+    Input,
+    OptionList,
+    Select,
+    SelectionList,
+    Static,
+    TextArea,
+)
+from textual.widgets.selection_list import Selection
 
-from webai_bridge.core.config import CONFIG_PATH, load_config
-from webai_bridge.core.session import DEFAULT_SESSION, load_session
+from webai_bridge.core import clipboard, context, history, repair, workflow
+from webai_bridge.core.actions import Note
+from webai_bridge.core.applier import FileChange, Plan, apply_plan
+from webai_bridge.core.config import CONFIG_PATH, init_config, load_config
+from webai_bridge.core.selectors import select_files
+from webai_bridge.core.session import (
+    DEFAULT_SESSION,
+    Session,
+    list_sessions,
+    load_session,
+    save_session,
+)
+from webai_bridge.core.templates import load_templates
 
 STEPS = ("Task", "Reply", "Apply")
+QUIT_WINDOW = 2.0
 KEYS = (
-    ("q", "Quit"),
-    ("Esc", "Back / cancel"),
+    ("Ctrl+C", "Quit (press twice)"),
+    ("Esc", "Back / cancel / leave the field"),
     ("Enter", "Confirm"),
+    ("Tab", "Next field"),
     ("?", "Help"),
+    ("b", "Build: copy the prompt"),
+    ("o", "Add a file to the context"),
+    ("t", "Pick a task template"),
+    ("Space", "Include / exclude the file"),
+    ("p", "Paste the reply from the clipboard"),
+    ("v", "Type or paste the reply by hand"),
+    ("Ctrl+Shift+V", "Paste the clipboard into a field"),
+    ("a", "Apply the selected blocks"),
+    ("PgUp/PgDn", "Scroll the diff"),
+    ("r", "Repair: copy a prompt to fix bad blocks"),
+    ("m", "Remind: copy the format reminder"),
+    ("u", "Undo the last apply"),
+    ("h", "History of applies"),
+    ("s", "Sessions: switch, new, refresh"),
+    ("n", "New session (on Sessions)"),
+    ("f", "Refresh: resend known files (on Sessions)"),
 )
+
+
+@dataclass(frozen=True)
+class Row:
+    status: str  # ok | same | error | stale | soft
+    line: str
+    detail: str
+    change: FileChange | None = None
+
+
+def short_tokens(tokens: int) -> str:
+    return f"{tokens / 1000:.1f}k" if tokens >= 1000 else str(tokens)
+
+
+def steps_bar(step: int) -> str:
+    parts = [
+        f"[reverse] {i + 1} {name} [/]" if i == step else f" {i + 1} {name} "
+        for i, name in enumerate(STEPS)
+    ]
+    return " > ".join(parts)
+
+
+def change_kind(change: FileChange) -> str:
+    return "new" if change.before is None else "delete" if change.after is None else "edit"
+
+
+def change_counts(change: FileChange) -> tuple[int, int]:
+    diff = change.diff.splitlines()
+    added = sum(1 for line in diff if line.startswith("+") and not line.startswith("+++"))
+    removed = sum(1 for line in diff if line.startswith("-") and not line.startswith("---"))
+    return added, removed
+
+
+def diff_view(change: FileChange) -> str:
+    added, removed = change_counts(change)
+    lines = [f"{change_kind(change)} {escape(change.path)}  +{added} -{removed}", ""]
+    for line in change.diff.splitlines():
+        if line.startswith(("+++", "---")):
+            continue
+        if line.startswith("+"):
+            lines.append(f"[$success]{escape(line)}[/]")
+        elif line.startswith("-"):
+            lines.append(f"[$error]{escape(line)}[/]")
+        elif line.startswith("@@"):
+            lines.append(f"[$text-muted]{escape(line)}[/]")
+        else:
+            lines.append(escape(line))
+    if not change.diff:
+        lines.append("(empty file)")
+    return "\n".join(lines)
+
+
+def block_rows(prepared: workflow.Prepared, soft_prepared: workflow.Prepared | None) -> list[Row]:
+    soft = {e.action.path for e in prepared.plan.errors if e.kind == "soft_match"}
+    soft_changes = {c.path: c for c in soft_prepared.plan.changes} if soft_prepared else {}
+    rows = []
+    for change in prepared.plan.changes:
+        kind = change_kind(change)
+        rows.append(Row("ok", f"✓ ok     {kind:<7}{change.path}", "", change))
+    listed = {c.path for c in prepared.plan.changes} | {i.path for i in prepared.errors}
+    for action in prepared.parsed.actions:
+        if not isinstance(action, Note) and action.path not in listed:
+            detail = f"{escape(action.path)}\nThe file already has this content. Nothing to apply."
+            rows.append(Row("same", f"= same   -      {action.path}", detail))
+    for item in prepared.errors:
+        if item.kind == repair.STALE:
+            status = "stale"
+        elif item.path in soft:
+            status = "soft"
+        else:
+            status = "error"
+        symbol = "✗" if status == "error" else "!"
+        action = (item.action or "").removeprefix("file_") or "-"
+        path = item.path or "(reply)"
+        change = soft_changes.get(path) if status == "soft" else None
+        if change:
+            detail = (
+                "soft: matches only when trailing whitespace is ignored.\n"
+                "Check the diff, Space selects it, or r asks the chat to fix it."
+            )
+        else:
+            detail = f"{status}: {escape(item.message)}\n\nPress r to copy a repair prompt."
+        detail = f"{action} {escape(path)}\n{detail}"
+        rows.append(Row(status, f"{symbol} {status:<7}{action:<7}{path}", detail, change))
+    return rows
+
+
+class WabScreen(Screen):
+    def hint(self, text: str, error: bool = False) -> None:
+        widget = self.query_one("#hint", Static)
+        widget.update(f"{'✗' if error else '>'} {text}")
+        widget.set_class(error, "error")
+
+    def copy(self, text: str, key: str) -> bool:
+        try:
+            clipboard.copy(text)
+        except clipboard.ClipboardError as e:
+            self.hint(f"{e}. Install wl-clipboard or xclip and press {key} again.", error=True)
+            return False
+        return True
 
 
 class HelpScreen(ModalScreen):
     BINDINGS = [Binding("escape", "dismiss", "Back")]
 
     def compose(self) -> ComposeResult:
-        lines = [f"{key:<7}{label}" for key, label in KEYS]
+        lines = [f"{key:<14}{label}" for key, label in KEYS]
         cycle = "Cycle: 1 Task (build prompt) > 2 Reply (paste answer) > 3 Apply"
-        yield Static("\n".join(["Keys", "", *lines, "", cycle]), id="help")
+        with VerticalScroll(id="help-scroll"):
+            yield Static("\n".join(["Keys", "", *lines, "", cycle]), id="help")
         yield Footer()
 
 
-class MainScreen(Screen):
+class ConfirmScreen(ModalScreen[bool]):
+    BINDINGS = [
+        Binding("enter", "answer(True)", "Confirm"),
+        Binding("escape", "answer(False)", "Cancel"),
+    ]
+
+    def __init__(self, question: str, details: str) -> None:
+        super().__init__()
+        self.question = question
+        self.details = details
+
+    def compose(self) -> ComposeResult:
+        yield Static(f"{self.question}\n\n{self.details}\n\nEnter: yes   Esc: no", id="confirm")
+        yield Footer()
+
+    def action_answer(self, answer: bool) -> None:
+        self.dismiss(answer)
+
+
+class AddFileScreen(ModalScreen[str | None]):
+    BINDINGS = [Binding("escape", "dismiss(None)", "Cancel")]
+    LIMIT = 200
+
+    def __init__(self, paths: list[str]) -> None:
+        super().__init__()
+        self.paths = paths
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="picker"):
+            yield Static("Add file: type to filter, Enter to add, Down to the list")
+            yield Input(placeholder="path", id="filter")
+            yield OptionList(id="matches")
+            yield Static("", id="count")
+        yield Footer()
+
+    def on_mount(self) -> None:
+        self._show("")
+
+    def on_input_changed(self, event: Input.Changed) -> None:
+        self._show(event.value)
+
+    def on_input_submitted(self) -> None:
+        matches = self.query_one("#matches", OptionList)
+        if matches.option_count:
+            index = matches.highlighted or 0
+            self.dismiss(str(matches.get_option_at_index(index).prompt))
+
+    def on_option_list_option_selected(self, event: OptionList.OptionSelected) -> None:
+        self.dismiss(str(event.option.prompt))
+
+    def on_key(self, event) -> None:
+        if event.key == "down" and self.focused is self.query_one("#filter"):
+            self.query_one("#matches").focus()
+            event.stop()
+
+    def _show(self, query: str) -> None:
+        found = [p for p in self.paths if query.lower() in p.lower()]
+        matches = self.query_one("#matches", OptionList)
+        matches.clear_options()
+        matches.add_options(found[: self.LIMIT])
+        if found:
+            matches.highlighted = 0
+        shown = min(len(found), self.LIMIT)
+        if found:
+            text = f"{shown}/{len(found)} files"
+        elif self.paths:
+            text = "No files match. Change the filter or press Esc."
+        else:
+            text = "All project files are already in the context. Esc to go back."
+        self.query_one("#count", Static).update(text)
+
+
+class MainScreen(WabScreen):
+    BINDINGS = [
+        Binding("b", "build", "Build"),
+        Binding("p", "paste", "Paste"),
+        Binding("v", "type_reply", "By hand", show=False),
+        Binding("m", "remind", "Remind", show=False),
+        Binding("o", "add_file", "Add file", show=False),
+        Binding("t", "template", "Template", show=False),
+        Binding("u", "undo", "Undo"),
+        Binding("h", "history", "History"),
+        Binding("s", "sessions", "Sessions"),
+        Binding("escape", "leave_field", "Leave field", show=False),
+        Binding("i", "init", "Init"),
+    ]
+
     def __init__(self, root: Path, session_name: str) -> None:
         super().__init__()
         self.root = root
         self.session_name = session_name
         self.step = 0
+        self.tokens: dict[str, int] = {}
+        self.added: list[str] = []
+        self.templates = load_templates()
+
+    @property
+    def ready(self) -> bool:
+        return (self.root / CONFIG_PATH).exists()
 
     def compose(self) -> ComposeResult:
-        yield Static(self._status(), id="status")
+        yield Static(id="status")
         yield Static(self._steps(), id="steps")
-        if (self.root / CONFIG_PATH).exists():
+        if self.ready:
             with Horizontal(id="body"):
-                yield Static("Context files\n\nNo files yet.", id="files")
-                yield Static("Task\n\nTask input arrives in the next version.", id="panel")
-            hint = "Ready. Press ? for keys."
+                with Vertical(id="side"):
+                    yield Static("Context files  (o adds)", classes="title")
+                    yield SelectionList(id="files")
+                with Vertical(id="panel"):
+                    yield Select(
+                        [(name, name) for name in self.templates],
+                        prompt="Template (t)",
+                        id="template",
+                    )
+                    yield TextArea(id="task")
         else:
             yield Static(
                 f"No {CONFIG_PATH} in {self.root}.\n"
                 "This folder is not a WebAI Bridge project yet.\n"
-                "Run `wab init` here, then start wab-tui again.",
+                "Press i to initialize it here.",
                 id="empty",
             )
-            hint = "Not initialized. Press q to quit."
-        yield Static(f"> {hint}", id="hint")
+        yield Static(id="hint")
         yield Footer()
 
-    def _status(self) -> str:
+    def on_mount(self) -> None:
+        if not self.ready:
+            self.hint("Not initialized. Press i to initialize, Ctrl+C to quit.")
+            self._update_status()
+            return
+        self._load_files()
+        self.query_one("#task").focus()
+        self.hint("Type the task. Esc leaves the field, then b builds the prompt.")
+
+    def check_action(self, action: str, parameters: tuple) -> bool:
+        if action == "init":
+            return not self.ready
+        if action in (
+            "build",
+            "add_file",
+            "template",
+            "paste",
+            "type_reply",
+            "remind",
+            "undo",
+            "history",
+            "sessions",
+        ):
+            return self.ready
+        return True
+
+    def action_paste(self) -> None:
+        try:
+            text = clipboard.paste()
+        except clipboard.ClipboardError as e:
+            self._ask_reply(f"{e}.")
+            return
+        if not text.strip():
+            self.hint("Clipboard is empty. Copy the reply in the chat, then press p.", error=True)
+            return
+        self._open_reply(text)
+
+    def action_type_reply(self) -> None:
+        self._ask_reply("Reply by hand.")
+
+    def action_remind(self) -> None:
         session = load_session(self.root, self.session_name)
-        limit = load_config(self.root).context.max_tokens
-        return (
-            f"WebAI Bridge  session: {session.name}  turn {session.turn}  "
-            f"tokens ~{session.tokens}/{limit}"
+        if self.copy(context.build_reminder(session), "m"):
+            self.hint("Format reminder copied. Paste it into the chat.")
+
+    def _ask_reply(self, reason: str) -> None:
+        def done(text: str | None) -> None:
+            if text and text.strip():
+                self._open_reply(text)
+
+        self.app.push_screen(PasteScreen(reason), done)
+
+    def _open_reply(self, text: str) -> None:
+        self.step = 1
+        self.query_one("#steps", Static).update(self._steps())
+        self.hint("Reply parsed. p pastes a new one.")
+
+        def done(applied: bool | None) -> None:
+            if applied:
+                self._reset("Applied. Type the next task, or u to undo.")
+
+        self.app.push_screen(ReplyScreen(self.root, self.session_name, text), done)
+
+    def action_undo(self) -> None:
+        entry = history.last_apply(self.root)
+        if entry is None:
+            self.hint("Nothing to undo.")
+            return
+        files = "\n".join(f"  {path}" for path in entry["paths"])
+        details = f"Applied {entry['time']}. Restores these files:\n{files}"
+
+        def done(yes: bool | None) -> None:
+            if yes:
+                paths = history.undo(self.root) or []
+                self._reset(f"Restored {len(paths)} file(s).")
+
+        self.app.push_screen(ConfirmScreen("Undo the last apply?", details), done)
+
+    def action_history(self) -> None:
+        def done(undo: bool | None) -> None:
+            if undo:
+                self.action_undo()
+
+        self.app.push_screen(HistoryScreen(self.root), done)
+
+    def action_sessions(self) -> None:
+        def done(name: str | None) -> None:
+            if name:
+                self.session_name = name
+                self.app.session_name = name
+                self._update_status()
+                self.hint(f"Session '{name}'. Its next prompt goes to that chat.")
+            else:
+                self._update_status()
+
+        self.app.push_screen(SessionsScreen(self.root, self.session_name), done)
+
+    def _reset(self, message: str) -> None:
+        self.step = 0
+        self.query_one("#steps", Static).update(self._steps())
+        files = self.query_one("#files", SelectionList)
+        files.clear_options()
+        self.tokens.clear()
+        added, self.added = self.added, []
+        self._load_files()
+        for path in added:
+            if (self.root / path).is_file():
+                self._add(path, manual=True)
+        self.hint(message)
+
+    def action_init(self) -> None:
+        def done(yes: bool | None) -> None:
+            if yes:
+                init_config(self.root)
+                self.app.switch_screen(MainScreen(self.root, self.session_name))
+
+        details = f"Creates {CONFIG_PATH} in {self.root}."
+        self.app.push_screen(ConfirmScreen("Initialize this project?", details), done)
+
+    def action_leave_field(self) -> None:
+        self.set_focus(None)
+        self.hint("o Add file  t Template  v Reply by hand  m Format reminder")
+
+    def action_template(self) -> None:
+        self.query_one("#template", Select).focus()
+        self.hint("Up/Down to pick a template, Enter to use it.")
+
+    def on_select_changed(self, event: Select.Changed) -> None:
+        if event.value is Select.BLANK:
+            return
+        task = self.query_one("#task", TextArea)
+        if task.text.strip() and task.text not in self.templates.values():
+            self.hint("Task is not empty: clear it to use a template.", error=True)
+            return
+        task.text = self.templates[str(event.value)]
+        task.focus()
+        task.move_cursor(task.document.end)
+        self.hint("Fill in the template. Esc leaves the field, then b builds the prompt.")
+
+    def action_add_file(self) -> None:
+        known = set(self.tokens)
+        paths = [
+            p for p in context.project_files(self.root, self._config().safety) if p not in known
+        ]
+
+        def done(path: str | None) -> None:
+            if path and self._add(path, manual=True):
+                self.hint(f"Added {path}.")
+
+        self.app.push_screen(AddFileScreen(paths), done)
+
+    def on_selection_list_selected_changed(self) -> None:
+        self._update_status()
+
+    def action_build(self) -> None:
+        task = self.query_one("#task", TextArea).text.strip()
+        if not task:
+            self.hint("Task is empty. Type what the AI should do, then press b.", error=True)
+            self.query_one("#task").focus()
+            return
+        files = self.query_one("#files", SelectionList)
+        excluded = set(self.tokens) - set(files.selected)
+        manual = [p for p in self.added if p not in excluded]
+        session = load_session(self.root, self.session_name)
+        ctx = context.build_context(self.root, self._config(), session, manual)
+        ctx = replace(ctx, files=tuple(f for f in ctx.files if f.path not in excluded))
+        prompt = context.build_prompt(ctx, session, task)
+        try:
+            clipboard.copy(prompt)
+        except clipboard.ClipboardError as e:
+            self.hint(f"{e}. Install wl-clipboard or xclip and press b again.", error=True)
+            return
+        tokens = context.record_prompt(self.root, session, ctx, prompt)
+        self.step = 1
+        self.query_one("#steps", Static).update(self._steps())
+        self._update_status()
+        skipped = f" Skipped {len(ctx.skipped)} file(s)." if ctx.skipped else ""
+        self.hint(
+            f"Prompt copied: {len(ctx.files)} file(s), {short_tokens(tokens)} tokens.{skipped} "
+            "Paste it into the chat, copy the reply, press p."
         )
 
+    def _config(self):
+        return load_config(self.root)
+
+    def _load_files(self) -> None:
+        config = self._config()
+        for path in select_files(config.context.selectors, self.root, []):
+            self._add(path, manual=False)
+        self._update_status()
+
+    def _add(self, path: str, manual: bool) -> bool:
+        files = self.query_one("#files", SelectionList)
+        try:
+            file = context.load_file(self.root, path, self._config().safety)
+        except ValueError as e:
+            self.hint(f"Cannot add {path}: {e}.", error=True)
+            return False
+        self.tokens[path] = file.tokens
+        if manual:
+            self.added.append(path)
+        files.add_option(Selection(f"{path}  {short_tokens(file.tokens)}", path, True))
+        self._update_status()
+        return True
+
+    def _update_status(self) -> None:
+        session = load_session(self.root, self.session_name)
+        limit = self._config().context.max_tokens
+        text = f"WebAI Bridge  session: {session.name}  turn {session.turn}"
+        if self.ready:
+            selected = self.query_one("#files", SelectionList).selected
+            used = sum(self.tokens[p] for p in selected)
+            over = "  over limit" if used > limit else ""
+            text += f"  context ~{short_tokens(used)}/{short_tokens(limit)}{over}"
+            self.query_one("#status", Static).set_class(used > limit, "over")
+        self.query_one("#status", Static).update(text)
+
     def _steps(self) -> str:
-        parts = [
-            f"[reverse] {i + 1} {name} [/]" if i == self.step else f" {i + 1} {name} "
-            for i, name in enumerate(STEPS)
+        return steps_bar(self.step)
+
+
+class PasteScreen(ModalScreen[str | None]):
+    BINDINGS = [
+        Binding("ctrl+s", "submit", "Parse"),
+        Binding("escape", "dismiss(None)", "Cancel"),
+    ]
+
+    def __init__(self, reason: str) -> None:
+        super().__init__()
+        self.reason = reason
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="picker"):
+            yield Static(f"{self.reason}\nPaste the reply below (Ctrl+Shift+V), then Ctrl+S.")
+            yield TextArea(id="reply")
+        yield Footer()
+
+    def on_mount(self) -> None:
+        self.query_one("#reply").focus()
+
+    def action_submit(self) -> None:
+        self.dismiss(self.query_one("#reply", TextArea).text)
+
+
+class ReplyScreen(WabScreen):
+    BINDINGS = [
+        Binding("escape", "back", "Back"),
+        Binding("a", "apply", "Apply"),
+        Binding("r", "repair", "Repair"),
+        Binding("m", "remind", "Remind"),
+        Binding("pagedown", "scroll_diff(1)", "Diff down", show=False),
+        Binding("pageup", "scroll_diff(-1)", "Diff up", show=False),
+    ]
+
+    def __init__(self, root: Path, session_name: str, text: str) -> None:
+        super().__init__()
+        self.root = root
+        self.session_name = session_name
+        config = load_config(root)
+        session = load_session(root, session_name)
+        self.prepared = workflow.prepare(text, root, config, session)
+        self.soft_prepared = None
+        if any(e.kind == "soft_match" for e in self.prepared.plan.errors):
+            self.soft_prepared = workflow.prepare(text, root, config, session, allow_soft=True)
+        parsed = self.prepared.parsed
+        self.empty = not parsed.actions and not parsed.errors
+        self.rows = [] if self.empty else block_rows(self.prepared, self.soft_prepared)
+        self.applied = False
+
+    def compose(self) -> ComposeResult:
+        parsed = self.prepared.parsed
+        yield Static(self._summary(), id="status")
+        yield Static(steps_bar(2), id="steps")
+        if not parsed.complete and not self.empty:
+            yield Static(
+                "! Reply is cut off: the last block may be incomplete. "
+                "Press r to ask for the rest.",
+                id="banner",
+            )
+        with Horizontal(id="body"):
+            yield SelectionList(
+                *[
+                    Selection(row.line, i, row.status == "ok", disabled=row.change is None)
+                    for i, row in enumerate(self.rows)
+                ],
+                id="blocks",
+            )
+            with VerticalScroll(id="diff"):
+                yield Static(id="detail")
+        other = [*self.prepared.notes, parsed.rest_text.strip()]
+        other = [text for text in other if text]
+        with Collapsible(title=f"Notes and other text ({len(other)})", id="other"):
+            yield Static("\n\n".join(other) or "Nothing outside the blocks.", id="other-text")
+        yield Static(id="hint")
+        yield Footer()
+
+    def on_mount(self) -> None:
+        blocks = self.query_one("#blocks", SelectionList)
+        if self.empty:
+            self.query_one("#detail", Static).update(
+                "No blocks found.\nThe chat may have forgotten the format:\n"
+                "press m to copy a reminder, paste it into the chat and ask again."
+            )
+            self.hint("No blocks found. m copies a format reminder.", error=True)
+            return
+        blocks.highlighted = 0
+        blocks.focus()
+        if self.prepared.errors:
+            self.hint("Space selects, a applies. Problems: r copies a repair prompt.")
+        else:
+            self.hint("Up/Down to review, Space selects, a applies the selected blocks.")
+
+    def check_action(self, action: str, parameters: tuple) -> bool:
+        if action == "repair":
+            return bool(self.prepared.errors) and not self.empty
+        if action == "apply":
+            return not self.applied and any(row.change for row in self.rows)
+        return True
+
+    def on_selection_list_selection_highlighted(
+        self, event: SelectionList.SelectionHighlighted
+    ) -> None:
+        row = self.rows[event.selection_index]
+        position = f"{event.selection_index + 1}/{len(self.rows)}"
+        body = row.detail
+        if row.change:
+            body = (
+                f"{row.detail}\n\n{diff_view(row.change)}" if row.detail else diff_view(row.change)
+            )
+        self.query_one("#detail", Static).update(f"{position}  {body}")
+        self.query_one("#diff", VerticalScroll).scroll_home(animate=False)
+
+    def action_back(self) -> None:
+        self.dismiss(self.applied)
+
+    def action_scroll_diff(self, direction: int) -> None:
+        diff = self.query_one("#diff", VerticalScroll)
+        if direction > 0:
+            diff.scroll_page_down(animate=False)
+        else:
+            diff.scroll_page_up(animate=False)
+
+    def action_apply(self) -> None:
+        blocks = self.query_one("#blocks", SelectionList)
+        chosen = [self.rows[i] for i in sorted(blocks.selected)]
+        if not chosen:
+            self.hint("Nothing selected. Space selects a block, then a applies.", error=True)
+            return
+        lines = []
+        for row in chosen:
+            change = row.change
+            added, removed = change_counts(change)
+            kind = change_kind(change)
+            label = "DELETE" if kind == "delete" else kind
+            soft = "  (soft match)" if row.status == "soft" else ""
+            lines.append(f"  {label:<7}{change.path}  +{added} -{removed}{soft}")
+        details = "\n".join([*lines, "", "A backup is made first."])
+
+        def done(yes: bool | None) -> None:
+            if yes:
+                self._apply(chosen)
+
+        self.app.push_screen(ConfirmScreen(f"Apply {len(chosen)} change(s)?", details), done)
+
+    def _apply(self, chosen: list[Row]) -> None:
+        by_path = {row.change.path: row.change for row in chosen if row.status == "ok"}
+        # a soft change already contains every edit of its file, so it replaces the ok one
+        by_path |= {row.change.path: row.change for row in chosen if row.status == "soft"}
+        changes = tuple(by_path.values())
+        soft = self.soft_prepared and any(row.status == "soft" for row in chosen)
+        prepared = self.soft_prepared if soft else self.prepared
+        declined = {
+            row.change.path: "rejected by user"
+            for row in self.rows
+            if row.change and row not in chosen
+        }
+        backup_id = apply_plan(Plan(changes, ()), self.root)
+        session = load_session(self.root, self.session_name)
+        workflow.finish(self.root, session, prepared, changes, declined)
+        self.applied = True
+        self.query_one("#blocks", SelectionList).disabled = True
+        problems = sum(1 for row in self.rows if row.change is None and row.status != "same")
+        summary = f"Applied {len(changes)}, skipped {len(declined)}, problems {problems}"
+        self.query_one("#status", Static).update(f"Reply  {summary}")
+        backup = f" Backup {backup_id}." if backup_id else ""
+        self.hint(f"{summary}.{backup} Esc goes back to a new task.")
+        self.refresh_bindings()
+
+    def action_repair(self) -> None:
+        session = load_session(self.root, self.session_name)
+        items = self.prepared.errors
+        prompt, files = repair.build_repair_prompt(
+            items, self.root, load_config(self.root), session
+        )
+        if self.copy(prompt, "r"):
+            session.record_turn({f.path: f.hash for f in files}, context.count_tokens(prompt))
+            save_session(self.root, session)
+            self.hint(
+                f"Repair prompt copied: {len(items)} problem(s). "
+                "Paste it into the chat, copy the reply, Esc and press p."
+            )
+
+    def action_remind(self) -> None:
+        session = load_session(self.root, self.session_name)
+        if self.copy(context.build_reminder(session), "m"):
+            self.hint("Format reminder copied. Paste it into the chat and ask again.")
+
+    def _summary(self) -> str:
+        ok = sum(1 for row in self.rows if row.status in ("ok", "same"))
+        problems = len(self.rows) - ok
+        return f"Reply  {len(self.rows)} block(s): {ok} ok, {problems} need attention"
+
+
+class HistoryScreen(WabScreen):
+    BINDINGS = [
+        Binding("escape", "dismiss(False)", "Back"),
+        Binding("u", "dismiss(True)", "Undo last"),
+    ]
+
+    def __init__(self, root: Path) -> None:
+        super().__init__()
+        self.root = root
+        entries = history.read_history(root)
+        undone = {e["id"] for e in entries if e["type"] == "undo"}
+        self.entries = [e for e in reversed(entries) if e["type"] == "apply"]
+        self.states = ["undone" if e["id"] in undone else "active" for e in self.entries]
+
+    def compose(self) -> ComposeResult:
+        yield Static(f"History  {len(self.entries)} apply(s), newest first", id="status")
+        lines = [
+            f"{e['time']}  {state:<7}{len(e['paths'])} file(s)"
+            for e, state in zip(self.entries, self.states, strict=True)
         ]
-        return " > ".join(parts)
+        with Horizontal(id="body"):
+            yield OptionList(*lines, id="entries")
+            with VerticalScroll(id="diff"):
+                yield Static(id="detail")
+        yield Static(id="hint")
+        yield Footer()
+
+    def on_mount(self) -> None:
+        if not self.entries:
+            self.query_one("#detail", Static).update("No applies yet.\nApply a reply first.")
+            self.hint("Esc goes back.")
+            return
+        entries = self.query_one("#entries", OptionList)
+        entries.highlighted = 0
+        entries.focus()
+        self.hint("Up/Down to review. u undoes the newest active apply.")
+
+    def check_action(self, action: str, parameters: tuple) -> bool:
+        if action == "dismiss" and parameters == (True,):
+            return history.last_apply(self.root) is not None
+        return True
+
+    def on_option_list_option_highlighted(self, event: OptionList.OptionHighlighted) -> None:
+        entry = self.entries[event.option_index]
+        files = "\n".join(f"  {escape(p)}" for p in entry["paths"])
+        position = f"{event.option_index + 1}/{len(self.entries)}"
+        state = self.states[event.option_index]
+        self.query_one("#detail", Static).update(
+            f"{position}  {entry['time']}  {state}\nbackup {entry['id']}\n\n{files}"
+        )
+
+
+class SessionsScreen(WabScreen):
+    BINDINGS = [
+        Binding("escape", "back", "Back"),
+        Binding("n", "new", "New"),
+        Binding("f", "refresh", "Refresh"),
+    ]
+
+    def __init__(self, root: Path, current: str) -> None:
+        super().__init__()
+        self.root = root
+        self.current = current
+        self.names = list(dict.fromkeys([current, *list_sessions(root)]))
+
+    def compose(self) -> ComposeResult:
+        yield Static("Sessions  one per open chat", id="status")
+        yield OptionList(*[self._line(name) for name in self.names], id="sessions")
+        yield Input(placeholder="new session name, Enter to create", id="new-name")
+        yield Static(id="hint")
+        yield Footer()
+
+    def on_mount(self) -> None:
+        self.query_one("#new-name").display = False
+        sessions = self.query_one("#sessions", OptionList)
+        sessions.highlighted = 0
+        sessions.focus()
+        self.hint("Enter switches. n new session, f resends the files this chat knows.")
+
+    def _line(self, name: str) -> str:
+        session = load_session(self.root, name)
+        mark = "●" if name == self.current else " "
+        current = "  (current)" if name == self.current else ""
+        return f"{mark} {name:<16} turn {session.turn:<4} ~{short_tokens(session.tokens)}{current}"
+
+    def on_option_list_option_selected(self, event: OptionList.OptionSelected) -> None:
+        self.dismiss(self.names[event.option_index])
+
+    def action_back(self) -> None:
+        field = self.query_one("#new-name", Input)
+        if field.display:
+            field.display = False
+            self.query_one("#sessions").focus()
+            self.hint("Enter switches. n new session, f resends the files this chat knows.")
+        else:
+            self.dismiss(None)
+
+    def action_new(self) -> None:
+        field = self.query_one("#new-name", Input)
+        field.display = True
+        field.value = ""
+        field.focus()
+        self.hint("Type a name (letters, digits, . _ -), Enter creates it, Esc cancels.")
+
+    def on_input_submitted(self, event: Input.Submitted) -> None:
+        name = event.value.strip()
+        try:
+            load_session(self.root, name)
+        except ValueError:
+            self.hint(f"'{name}' is not a valid name: use letters, digits, . _ -", error=True)
+            return
+
+        def create(yes: bool | None = True) -> None:
+            if yes:
+                save_session(self.root, Session(name=name))
+                self.dismiss(name)
+
+        if name in list_sessions(self.root):
+            details = f"Session '{name}' exists. Its next prompt will send the full context."
+            self.app.push_screen(ConfirmScreen(f"Reset session '{name}'?", details), create)
+        else:
+            create()
+
+    def action_refresh(self) -> None:
+        session = load_session(self.root, self.current)
+        if not session.files:
+            self.hint("This chat has not seen any files yet. Nothing to refresh.", error=True)
+            return
+        config = load_config(self.root)
+        ctx = context.refresh_context(self.root, config, session, [])
+        prompt = context.build_refresh_prompt(ctx, session)
+        if self.copy(prompt, "f"):
+            session.changes.clear()
+            tokens = context.record_prompt(self.root, session, ctx, prompt)
+            self.hint(
+                f"Refresh copied: {len(ctx.files)} file(s), {short_tokens(tokens)} tokens. "
+                "Paste it into the chat."
+            )
 
 
 class WabApp(App):
     CSS_PATH = "app.tcss"
     TITLE = "WebAI Bridge"
+    ENABLE_COMMAND_PALETTE = False
     BINDINGS = [
-        Binding("q", "quit", "Quit"),
+        Binding("ctrl+c", "request_quit", "Quit", priority=True),
         Binding("question_mark", "help", "Help"),
+        Binding("ctrl+shift+v", "paste_into_field", "Paste", show=False, priority=True),
     ]
 
     def __init__(self, root: Path, session_name: str = DEFAULT_SESSION) -> None:
         super().__init__()
         self.root = root
         self.session_name = session_name
+        self.quit_pressed = 0.0
 
     def on_mount(self) -> None:
         self.push_screen(MainScreen(self.root, self.session_name))
+
+    def action_request_quit(self) -> None:
+        now = time.monotonic()
+        if now - self.quit_pressed < QUIT_WINDOW:
+            self.exit()
+            return
+        self.quit_pressed = now
+        self.notify("Press Ctrl+C again to quit.", timeout=QUIT_WINDOW)
+
+    def action_paste_into_field(self) -> None:
+        field = self.focused
+        if not isinstance(field, (TextArea, Input)):
+            return
+        try:
+            text = clipboard.paste()
+        except clipboard.ClipboardError as e:
+            self.notify(f"{e}. Install wl-clipboard or xclip.", severity="error")
+            return
+        if isinstance(field, TextArea):
+            field.insert(text)
+        else:
+            field.insert_text_at_cursor(text)
 
     def action_help(self) -> None:
         if not isinstance(self.screen, HelpScreen):

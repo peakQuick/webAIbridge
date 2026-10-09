@@ -4,6 +4,18 @@ from pathlib import Path
 
 CONFIG_PATH = Path(".webai") / "config.toml"
 
+DEFAULT_CONFIG = """\
+[context]
+selectors = ["manual", "git_changed"]
+max_tokens = 24000
+skills = []
+
+[safety]
+protected = []
+max_file_kb = 512
+max_actions = 20
+"""
+
 
 @dataclass(frozen=True)
 class ContextConfig:
@@ -34,6 +46,16 @@ def load_config(root: Path) -> Config:
         context=_section(ContextConfig, data.get("context", {})),
         safety=_section(SafetyConfig, data.get("safety", {})),
     )
+
+
+def init_config(root: Path) -> bool:
+    """Create .webai/config.toml; False if it already exists."""
+    path = root / CONFIG_PATH
+    if path.exists():
+        return False
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(DEFAULT_CONFIG, encoding="utf-8")
+    return True
 
 
 def _section(cls, data: dict):

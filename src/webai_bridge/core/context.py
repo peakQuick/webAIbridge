@@ -11,7 +11,7 @@ from webai_bridge.core.config import Config, SafetyConfig
 from webai_bridge.core.selectors import manual as manual_selector
 from webai_bridge.core.selectors import select_files
 from webai_bridge.core.selectors.git_changed import run_git
-from webai_bridge.core.session import Session
+from webai_bridge.core.session import Session, save_session
 from webai_bridge.core.validator import is_protected_path, resolve_path
 
 MANUAL_LABEL = "MANUAL CHANGES IN THIS FILE"
@@ -112,6 +112,14 @@ def build_prompt(context: Context, session: Session, task: str) -> str:
     return contract.followup_prompt(header, files, task)
 
 
+def record_prompt(root: Path, session: Session, context: Context, prompt: str) -> int:
+    """Count the prompt as sent to the chat; returns its tokens."""
+    tokens = count_tokens(prompt)
+    session.record_turn({f.path: f.hash for f in context.files}, tokens)
+    save_session(root, session)
+    return tokens
+
+
 def build_refresh_prompt(context: Context, session: Session) -> str:
     header = f"[WAB session: {session.name}, turn {session.turn + 1}]"
     changes = "\n".join(f"- {path}: {outcome}" for path, outcome in session.changes.items())
@@ -131,14 +139,17 @@ def format_files(files: tuple[ContextFile, ...]) -> str:
     return "\n".join(blocks)
 
 
-def project_tree(root: Path, safety: SafetyConfig) -> str:
+def project_files(root: Path, safety: SafetyConfig) -> list[str]:
     listed = run_git(root, "ls-files", "-z", "--cached", "--others", "--exclude-standard")
     if listed is None:
         paths = _walk(root)
     else:
         paths = [p for p in listed.decode("utf-8", errors="replace").split("\0") if p]
-    paths = sorted(p for p in paths if (root / p).is_file() and not is_protected_path(p, safety))
+    return sorted(p for p in paths if (root / p).is_file() and not is_protected_path(p, safety))
 
+
+def project_tree(root: Path, safety: SafetyConfig) -> str:
+    paths = project_files(root, safety)
     lines = []
     printed: set[tuple[str, ...]] = set()
     for path in paths:

@@ -8,7 +8,7 @@ from rich.table import Table
 
 from webai_bridge.core import clipboard, context, history, repair, workflow
 from webai_bridge.core.applier import FileChange, Plan, apply_plan
-from webai_bridge.core.config import CONFIG_PATH, load_config
+from webai_bridge.core.config import CONFIG_PATH, init_config, load_config
 from webai_bridge.core.session import DEFAULT_SESSION, Session, load_session, save_session
 
 app = typer.Typer(help="WebAI Bridge")
@@ -18,18 +18,6 @@ app.add_typer(session_app, name="session")
 console = Console()
 err_console = Console(stderr=True)
 
-DEFAULT_CONFIG = """\
-[context]
-selectors = ["manual", "git_changed"]
-max_tokens = 24000
-skills = []
-
-[safety]
-protected = []
-max_file_kb = 512
-max_actions = 20
-"""
-
 SessionOption = Annotated[str, typer.Option("--session", "-s", help="Session (chat) name")]
 FilesArgument = Annotated[list[Path] | None, typer.Argument(help="Files to include")]
 
@@ -37,13 +25,10 @@ FilesArgument = Annotated[list[Path] | None, typer.Argument(help="Files to inclu
 @app.command()
 def init() -> None:
     """Create .webai/ and config.toml."""
-    config_path = Path.cwd() / CONFIG_PATH
-    if config_path.exists():
+    if init_config(Path.cwd()):
+        console.print(f"Created {CONFIG_PATH}")
+    else:
         console.print(f"{CONFIG_PATH} already exists")
-        return
-    config_path.parent.mkdir(parents=True, exist_ok=True)
-    config_path.write_text(DEFAULT_CONFIG, encoding="utf-8")
-    console.print(f"Created {CONFIG_PATH}")
 
 
 @app.command()
@@ -227,7 +212,6 @@ def _copy(text: str) -> None:
 
 
 def _finish(root: Path, session: Session, ctx: context.Context, prompt: str) -> None:
-    tokens = context.count_tokens(prompt)
     table = Table("File", "Tokens", "Note")
     for file in [*ctx.files, *ctx.skills]:
         table.add_row(file.path, str(file.tokens), file.label)
@@ -236,6 +220,5 @@ def _finish(root: Path, session: Session, ctx: context.Context, prompt: str) -> 
     console.print(table)
 
     _copy(prompt)
-    session.record_turn({f.path: f.hash for f in ctx.files}, tokens)
-    save_session(root, session)
+    tokens = context.record_prompt(root, session, ctx, prompt)
     console.print(f"Prompt copied: {tokens} tokens (session '{session.name}', turn {session.turn})")

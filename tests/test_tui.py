@@ -2,12 +2,24 @@ import ast
 import asyncio
 from pathlib import Path
 
+import pyperclip
 import pytest
 
 pytest.importorskip("textual")
 
-from webai_bridge.core.session import Session, save_session  # noqa: E402
-from webai_bridge.tui.app import HelpScreen, WabApp  # noqa: E402
+from textual.widgets import Input, OptionList, SelectionList, TextArea  # noqa: E402
+
+from webai_bridge.core.session import Session, load_session, save_session  # noqa: E402
+from webai_bridge.tui.app import (  # noqa: E402
+    AddFileScreen,
+    ConfirmScreen,
+    HelpScreen,
+    HistoryScreen,
+    MainScreen,
+    ReplyScreen,
+    SessionsScreen,
+    WabApp,
+)
 
 TUI_DIR = Path(__file__).parents[1] / "src" / "webai_bridge" / "tui"
 
@@ -16,8 +28,17 @@ TUI_DIR = Path(__file__).parents[1] / "src" / "webai_bridge" / "tui"
 def project(tmp_path):
     (tmp_path / ".webai").mkdir()
     (tmp_path / ".webai" / "config.toml").write_text("[context]\nmax_tokens = 1000\n")
+    (tmp_path / "a.py").write_text("a = 1\n")
+    (tmp_path / "b.py").write_text("b = 2\n")
     save_session(tmp_path, Session(turn=3, tokens=420))
     return tmp_path
+
+
+@pytest.fixture
+def clipboard(monkeypatch):
+    copied = []
+    monkeypatch.setattr(pyperclip, "copy", copied.append)
+    return copied
 
 
 def run(app: WabApp, flow) -> None:
@@ -33,16 +54,17 @@ def text(app: WabApp, widget_id: str) -> str:
     return str(app.screen.query_one(f"#{widget_id}").render())
 
 
-def test_status_shows_session_and_q_quits(project):
+def test_status_shows_session_and_ctrl_c_twice_quits(project):
     app = WabApp(project)
 
     async def flow(pilot):
         status = text(app, "status")
         assert "session: default" in status
         assert "turn 3" in status
-        assert "~420/1000" in status
-        assert "Task" in text(app, "steps")
-        await pilot.press("q")
+        assert "/1.0k" in status
+        await pilot.press("ctrl+c")
+        assert app.is_running
+        await pilot.press("ctrl+c")
 
     run(app, flow)
     assert app.return_code == 0
@@ -52,23 +74,376 @@ def test_help_opens_and_escape_closes(project):
     app = WabApp(project)
 
     async def flow(pilot):
-        await pilot.press("question_mark")
+        await pilot.press("escape", "question_mark")
         assert isinstance(app.screen, HelpScreen)
-        assert "Esc" in text(app, "help")
+        assert "Ctrl+C" in text(app, "help")
         await pilot.press("escape")
         assert not isinstance(app.screen, HelpScreen)
 
     run(app, flow)
 
 
-def test_uninitialized_folder_says_what_to_do(tmp_path):
+def test_uninitialized_folder_offers_init(tmp_path):
     app = WabApp(tmp_path)
 
     async def flow(pilot):
-        assert "wab init" in text(app, "empty")
-        assert "Not initialized" in text(app, "hint")
+        assert "Press i" in text(app, "empty")
+        await pilot.press("i")
+        assert isinstance(app.screen, ConfirmScreen)
+        await pilot.press("enter")
+        await pilot.pause()
+        assert app.screen.query_one("#task")
 
     run(app, flow)
+    assert (tmp_path / ".webai" / "config.toml").exists()
+
+
+def test_empty_task_is_not_built(project, clipboard):
+    app = WabApp(project)
+
+    async def flow(pilot):
+        await pilot.press("escape", "b")
+        assert "Task is empty" in text(app, "hint")
+
+    run(app, flow)
+    assert clipboard == []
+
+
+def test_add_file_and_build_copies_prompt(project, clipboard):
+    app = WabApp(project)
+
+    async def flow(pilot):
+        await pilot.press(*"fix a")
+        await pilot.press("escape", "o")
+        assert isinstance(app.screen, AddFileScreen)
+        await pilot.press(*"a.py", "enter")
+        files = app.screen.query_one("#files", SelectionList)
+        assert files.selected == ["a.py"]
+        await pilot.press("b")
+        assert "Prompt copied: 1 file(s)" in text(app, "hint")
+        assert "2 Reply" in text(app, "steps")
+
+    run(app, flow)
+    assert "a = 1" in clipboard[0]
+    assert "TASK\nfix a" in clipboard[0]
+    assert load_session(project).turn == 4
+
+
+def test_excluded_file_is_not_sent(project, clipboard):
+    app = WabApp(project)
+
+    async def flow(pilot):
+        await pilot.press(*"go", "escape", "o", *"a.py", "enter")
+        files = app.screen.query_one("#files", SelectionList)
+        files.deselect("a.py")
+        await pilot.press("b")
+
+    run(app, flow)
+    assert "a = 1" not in clipboard[0]
+
+
+def test_template_fills_empty_task(project):
+    app = WabApp(project)
+
+    async def flow(pilot):
+        await pilot.press("escape", "t", "enter", "down", "enter")
+        await pilot.pause()
+        assert app.screen.query_one("#task", TextArea).text.startswith("Fix a bug.")
+
+    run(app, flow)
+
+
+FIXTURES = Path(__file__).parent / "fixtures"
+
+
+@pytest.fixture
+def reply(monkeypatch):
+    def use(text):
+        monkeypatch.setattr(pyperclip, "paste", lambda: text)
+
+    return use
+
+
+def rows(app: WabApp) -> list[str]:
+    blocks = app.screen.query_one("#blocks", OptionList)
+    return [str(blocks.get_option_at_index(i).prompt) for i in range(blocks.option_count)]
+
+
+def test_paste_shows_blocks_and_chatter(project, reply):
+    reply((FIXTURES / "chatter.txt").read_text())
+    app = WabApp(project)
+
+    async def flow(pilot):
+        await pilot.press("escape", "p")
+        assert isinstance(app.screen, ReplyScreen)
+        lines = rows(app)
+        assert any(line.startswith("✓ ok") and "a.py" in line for line in lines)
+        assert any(line.startswith("✗ error") and "old.py" in line for line in lines)
+        assert "Thinking out loud" in text(app, "other-text")
+        assert not app.screen.query("#banner")
+        await pilot.press("escape")
+        assert isinstance(app.screen, MainScreen)
+
+    run(app, flow)
+
+
+def test_truncated_reply_shows_banner_and_repair(project, reply, clipboard):
+    reply((FIXTURES / "truncated.txt").read_text())
+    app = WabApp(project)
+
+    async def flow(pilot):
+        await pilot.press("escape", "p")
+        assert "cut off" in text(app, "banner")
+        await pilot.press("r")
+        assert "Repair prompt copied" in text(app, "hint")
+
+    run(app, flow)
+    assert "PROBLEM 1" in clipboard[0]
+
+
+def test_broken_blocks_get_error_status(project, reply):
+    reply((FIXTURES / "broken_blocks.txt").read_text())
+    app = WabApp(project)
+
+    async def flow(pilot):
+        await pilot.press("escape", "p")
+        lines = rows(app)
+        assert sum(line.startswith("✗ error") for line in lines) == 2
+        assert any(line.startswith("✓ ok") and "ok.py" in line for line in lines)
+
+    run(app, flow)
+
+
+def test_unchanged_file_is_listed(project, reply):
+    reply("=== WAB:file_write path=a.py ===\na = 1\n=== WAB:end ===\n=== WAB:done ===\n")
+    app = WabApp(project)
+
+    async def flow(pilot):
+        await pilot.press("escape", "p")
+        assert rows(app)[0].startswith("= same")
+
+    run(app, flow)
+
+
+def test_stale_file_is_marked(project, reply):
+    save_session(project, Session(files={"a.py": "old-hash"}))
+    reply("=== WAB:file_write path=a.py ===\na = 2\n=== WAB:end ===\n=== WAB:done ===\n")
+    app = WabApp(project)
+
+    async def flow(pilot):
+        await pilot.press("escape", "p")
+        assert rows(app)[0].startswith("! stale")
+
+    run(app, flow)
+
+
+def test_reply_without_blocks_offers_reminder(project, reply, clipboard):
+    reply("Sure! Here is the code you asked for.")
+    app = WabApp(project)
+
+    async def flow(pilot):
+        await pilot.press("escape", "p")
+        assert "No blocks found" in text(app, "detail")
+        await pilot.press("m")
+
+    run(app, flow)
+    assert "WAB" in clipboard[0]
+
+
+def test_empty_clipboard_says_what_to_do(project, reply):
+    reply("  ")
+    app = WabApp(project)
+
+    async def flow(pilot):
+        await pilot.press("escape", "p")
+        assert "Clipboard is empty" in text(app, "hint")
+
+    run(app, flow)
+
+
+TWO_WRITES = (
+    "=== WAB:file_write path=a.py ===\na = 10\n=== WAB:end ===\n"
+    "=== WAB:file_write path=b.py ===\nb = 20\n=== WAB:end ===\n"
+    "=== WAB:done ===\n"
+)
+
+
+def test_diff_shows_counts_and_lines(project, reply):
+    reply(TWO_WRITES)
+    app = WabApp(project)
+
+    async def flow(pilot):
+        await pilot.press("escape", "p")
+        detail = text(app, "detail")
+        assert "1/2" in detail
+        assert "+1 -1" in detail
+        assert "-a = 1" in detail
+        assert "+a = 10" in detail
+
+    run(app, flow)
+
+
+def test_apply_selected_blocks_only(project, reply):
+    reply(TWO_WRITES)
+    app = WabApp(project)
+
+    async def flow(pilot):
+        await pilot.press("escape", "p", "down", "space", "a")
+        assert isinstance(app.screen, ConfirmScreen)
+        assert "a.py" in text(app, "confirm")
+        assert "b.py" not in text(app, "confirm")
+        await pilot.press("enter")
+        await pilot.pause()
+        assert "Applied 1, skipped 1" in text(app, "hint")
+
+    run(app, flow)
+    assert (project / "a.py").read_text() == "a = 10\n"
+    assert (project / "b.py").read_text() == "b = 2\n"
+    assert list((project / ".webai" / "backups").iterdir())
+    assert load_session(project).not_applied["b.py"] == "rejected by user"
+
+
+def test_cancel_apply_writes_nothing(project, reply):
+    reply(TWO_WRITES)
+    app = WabApp(project)
+
+    async def flow(pilot):
+        await pilot.press("escape", "p", "a", "escape")
+        assert isinstance(app.screen, ReplyScreen)
+
+    run(app, flow)
+    assert (project / "a.py").read_text() == "a = 1\n"
+
+
+def test_delete_is_named_in_confirmation(project, reply):
+    reply("=== WAB:file_delete path=b.py ===\n=== WAB:end ===\n=== WAB:done ===\n")
+    app = WabApp(project)
+
+    async def flow(pilot):
+        await pilot.press("escape", "p", "a")
+        assert "DELETE b.py" in text(app, "confirm")
+        await pilot.press("enter")
+
+    run(app, flow)
+    assert not (project / "b.py").exists()
+
+
+def test_soft_match_is_offered_unselected(project, reply):
+    (project / "a.py").write_text("a = 1   \n")
+    reply(
+        "=== WAB:file_edit path=a.py ===\n<<<<<<< SEARCH\na = 1\n=======\na = 3\n"
+        ">>>>>>> REPLACE\n=== WAB:end ===\n=== WAB:done ===\n"
+    )
+    app = WabApp(project)
+
+    async def flow(pilot):
+        await pilot.press("escape", "p")
+        assert rows(app)[0].startswith("! soft")
+        await pilot.press("a")
+        assert "Nothing selected" in text(app, "hint")
+        await pilot.press("space", "a")
+        assert "(soft match)" in text(app, "confirm")
+        await pilot.press("enter")
+
+    run(app, flow)
+    assert (project / "a.py").read_text() == "a = 3\n"
+
+
+def test_ctrl_shift_v_pastes_into_task(project, reply):
+    reply("from clipboard")
+    app = WabApp(project)
+
+    async def flow(pilot):
+        await pilot.press("ctrl+shift+v")
+        assert app.screen.query_one("#task", TextArea).text == "from clipboard"
+
+    run(app, flow)
+
+
+def test_reply_by_hand(project):
+    app = WabApp(project)
+
+    async def flow(pilot):
+        await pilot.press("escape", "v")
+        app.screen.query_one("#reply", TextArea).text = TWO_WRITES
+        await pilot.press("ctrl+s")
+        await pilot.pause()
+        assert isinstance(app.screen, ReplyScreen)
+
+    run(app, flow)
+
+
+def test_apply_then_back_resets_main_and_undo_restores(project, reply):
+    reply(TWO_WRITES)
+    app = WabApp(project)
+
+    async def flow(pilot):
+        await pilot.press("escape", "p", "a", "enter", "escape")
+        await pilot.pause()
+        assert isinstance(app.screen, MainScreen)
+        assert "Applied" in text(app, "hint")
+        assert "[reverse] 1 Task" in app.screen._steps()
+        await pilot.press("u")
+        assert isinstance(app.screen, ConfirmScreen)
+        assert "a.py" in text(app, "confirm")
+        await pilot.press("enter")
+        assert "Restored 2 file(s)" in text(app, "hint")
+        await pilot.press("u")
+        assert "Nothing to undo" in text(app, "hint")
+
+    run(app, flow)
+    assert (project / "a.py").read_text() == "a = 1\n"
+
+
+def test_history_lists_applies(project, reply):
+    reply(TWO_WRITES)
+    app = WabApp(project)
+
+    async def flow(pilot):
+        await pilot.press("escape", "h")
+        assert "No applies yet" in text(app, "detail")
+        await pilot.press("escape", "p", "a", "enter", "escape", "h")
+        assert isinstance(app.screen, HistoryScreen)
+        assert "active" in str(
+            app.screen.query_one("#entries", OptionList).get_option_at_index(0).prompt
+        )
+        assert "a.py" in text(app, "detail")
+        await pilot.press("u")
+        assert isinstance(app.screen, ConfirmScreen)
+
+    run(app, flow)
+
+
+def test_sessions_new_switch_and_refresh(project, clipboard):
+    app = WabApp(project)
+
+    async def flow(pilot):
+        await pilot.press("escape", "s")
+        assert isinstance(app.screen, SessionsScreen)
+        await pilot.press("f")
+        assert "Nothing to refresh" in text(app, "hint")
+        await pilot.press("n", *"bad name", "enter")
+        assert "not a valid name" in text(app, "hint")
+        app.screen.query_one("#new-name", Input).value = "chat2"
+        await pilot.press("enter")
+        await pilot.pause()
+        assert isinstance(app.screen, MainScreen)
+        assert "session: chat2" in text(app, "status")
+
+    run(app, flow)
+    assert load_session(project, "chat2").turn == 0
+
+
+def test_refresh_copies_known_files(project, clipboard):
+    save_session(project, Session(turn=1, files={"a.py": "x"}))
+    app = WabApp(project)
+
+    async def flow(pilot):
+        await pilot.press("escape", "s", "f")
+        assert "Refresh copied: 1 file(s)" in text(app, "hint")
+
+    run(app, flow)
+    assert "a = 1" in clipboard[0]
 
 
 def test_tui_does_not_import_cli():

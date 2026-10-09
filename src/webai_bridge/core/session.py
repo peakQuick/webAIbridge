@@ -34,6 +34,10 @@ def load_session(root: Path, name: str = DEFAULT_SESSION) -> Session:
     return Session(**json.loads(path.read_text(encoding="utf-8")))
 
 
+def list_sessions(root: Path) -> list[str]:
+    return sorted(p.stem for p in (root / SESSIONS_DIR).glob("*.json"))
+
+
 def save_session(root: Path, session: Session) -> None:
     path = _path(root, session.name)
     path.parent.mkdir(parents=True, exist_ok=True)

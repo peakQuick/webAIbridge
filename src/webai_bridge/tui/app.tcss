@@ -5,6 +5,10 @@
     padding: 0 1;
 }
 
+#status.over {
+    color: $error;
+}
+
 #steps {
     height: 1;
     padding: 0 1;
@@ -15,15 +19,33 @@
     height: 1fr;
 }
 
-#files {
-    width: 30;
-    padding: 0 1;
+#side {
+    width: 32;
     border-right: vkey $panel;
+}
+
+.title {
+    height: 1;
+    padding: 0 1;
+    color: $text-muted;
+}
+
+#files {
+    height: 1fr;
+    border: none;
 }
 
 #panel {
     width: 1fr;
-    padding: 0 1;
+}
+
+#template {
+    width: 100%;
+}
+
+#task {
+    height: 1fr;
+    border: none;
 }
 
 #empty {
@@ -38,13 +60,77 @@
     color: $accent;
 }
 
-HelpScreen {
+#hint.error {
+    color: $error;
+}
+
+#banner {
+    height: auto;
+    padding: 0 1;
+    color: $warning;
+}
+
+#blocks {
+    width: 1fr;
+    height: 1fr;
+    border: none;
+}
+
+#diff {
+    width: 1fr;
+    border-left: vkey $panel;
+}
+
+#detail {
+    padding: 0 1;
+}
+
+#other {
+    max-height: 10;
+}
+
+#reply {
+    height: 1fr;
+}
+
+HelpScreen, ConfirmScreen, AddFileScreen, PasteScreen {
     align: center middle;
 }
 
-#help {
+#help-scroll {
     width: 70;
+    max-width: 100%;
+    height: auto;
+    max-height: 100%;
+}
+
+#entries, #sessions {
+    width: 1fr;
+    height: 1fr;
+    border: none;
+}
+
+#help, #confirm {
+    width: 70;
+    max-width: 100%;
     height: auto;
     padding: 1 2;
     background: $surface;
+}
+
+#picker {
+    width: 70;
+    max-width: 100%;
+    height: 80%;
+    padding: 0 1;
+    background: $surface;
+}
+
+#matches {
+    height: 1fr;
+}
+
+#count {
+    height: 1;
+    color: $text-muted;
 }

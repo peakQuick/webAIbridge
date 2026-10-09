@@ -25,14 +25,20 @@ def read_history(root: Path) -> list[dict]:
     return [json.loads(line) for line in lines if line.strip()]
 
 
-def undo(root: Path) -> list[str] | None:
-    """Restore the last not-yet-undone apply; returns restored paths, or None if nothing to undo."""
+def last_apply(root: Path) -> dict | None:
+    """The apply entry `undo` would restore, or None."""
     entries = read_history(root)
     undone = {e["id"] for e in entries if e["type"] == "undo"}
     pending = [e for e in entries if e["type"] == "apply" and e["id"] not in undone]
-    if not pending:
+    return pending[-1] if pending else None
+
+
+def undo(root: Path) -> list[str] | None:
+    """Restore the last not-yet-undone apply; returns restored paths, or None if nothing to undo."""
+    entry = last_apply(root)
+    if entry is None:
         return None
-    backup_id = pending[-1]["id"]
+    backup_id = entry["id"]
     backup_dir = root / BACKUPS_DIR / backup_id
     manifest = json.loads((backup_dir / MANIFEST_NAME).read_text(encoding="utf-8"))
 
