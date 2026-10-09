@@ -15,7 +15,7 @@ def test_values_from_file_override_defaults(tmp_path):
     (tmp_path / ".webai" / "config.toml").write_text(
         '[context]\nselectors = ["manual"]\nmax_tokens = 1000\nskills = ["skills/a.md"]\n\n'
         '[safety]\nprotected = ["secrets/**"]\nmax_actions = 5\n\n'
-        '[local_llm]\nenabled = false\n',
+        "[local_llm]\nenabled = false\n",
         encoding="utf-8",
     )
     config = load_config(tmp_path)

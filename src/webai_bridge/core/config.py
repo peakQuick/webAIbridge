@@ -38,6 +38,4 @@ def load_config(root: Path) -> Config:
 
 def _section(cls, data: dict):
     known = {f.name for f in fields(cls)}
-    return cls(
-        **{k: tuple(v) if isinstance(v, list) else v for k, v in data.items() if k in known}
-    )
+    return cls(**{k: tuple(v) if isinstance(v, list) else v for k, v in data.items() if k in known})
