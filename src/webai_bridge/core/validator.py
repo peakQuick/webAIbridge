@@ -93,6 +93,10 @@ def _check(action: Action, root: Path, safety: SafetyConfig) -> str | None:
     return None
 
 
+def is_protected_path(rel: str, safety: SafetyConfig) -> bool:
+    return _is_protected(PurePosixPath(rel).as_posix(), BUILTIN_PROTECTED + safety.protected)
+
+
 def _is_protected(rel: str, patterns: tuple[str, ...]) -> bool:
     parts = rel.lower().split("/")
     for i in range(len(parts)):
