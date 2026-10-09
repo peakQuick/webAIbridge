@@ -100,16 +100,50 @@
 }
 
 #other {
+    height: 1fr;
+    overflow: hidden hidden;
+}
+
+#other.empty {
     height: auto;
-    max-height: 8;
+}
+
+#other.open {
+    border: round $secondary;
+    border-title-color: $secondary;
+    border-title-style: bold;
 }
 
 #other-text {
     padding: 0 1;
+    color: $text-muted;
 }
 
-#diff {
+#diff, #notes-view {
     width: 1fr;
+}
+
+#diff.problem {
+    border: round $error;
+    border-title-color: $error;
+}
+
+#repair {
+    width: auto;
+    padding: 0 2;
+    margin: 0 0 1 0;
+    background: $error;
+    color: $background;
+    text-style: bold;
+}
+
+#repair:hover {
+    text-style: bold reverse;
+}
+
+#notes-md {
+    padding: 0 1;
+    background: $background;
 }
 
 #info {

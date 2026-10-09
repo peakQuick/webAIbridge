@@ -3,6 +3,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 
 from textual import events
+from textual.actions import SkipAction
 from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
@@ -12,6 +13,7 @@ from textual.screen import ModalScreen, Screen
 from textual.widgets import (
     Footer,
     Input,
+    Markdown,
     OptionList,
     Select,
     SelectionList,
@@ -21,7 +23,7 @@ from textual.widgets import (
 from textual.widgets.selection_list import Selection
 
 from webai_bridge.core import clipboard, context, history, repair, workflow
-from webai_bridge.core.actions import Note
+from webai_bridge.core.actions import FileEdit, Note
 from webai_bridge.core.applier import FileChange, Plan, apply_plan
 from webai_bridge.core.config import CONFIG_PATH, init_config, load_config
 from webai_bridge.core.selectors import select_files
@@ -33,6 +35,7 @@ from webai_bridge.core.session import (
     save_session,
 )
 from webai_bridge.core.templates import load_templates
+from webai_bridge.core.validator import PathError, resolve_path
 
 STEPS = ("Task", "Reply", "Apply")
 QUIT_WINDOW = 2.0
@@ -74,7 +77,9 @@ KEYS = (
         (
             ("Space", "Select / unselect the block"),
             ("a", "Apply the selected blocks"),
-            ("PgUp/PgDn", "Scroll the diff"),
+            ("PgUp/PgDn", "Scroll the diff or the notes"),
+            ("Tab", "Notes: open full size, Tab again goes back"),
+            ("↓", "On the last block: open the notes"),
             ("r", "Repair: copy a prompt to fix bad blocks"),
             ("u", "Undo the last apply"),
         ),
@@ -104,6 +109,7 @@ class Row:
     line: str
     detail: str
     change: FileChange | None = None
+    target: str = ""
 
 
 def short_tokens(tokens: int) -> str:
@@ -172,7 +178,57 @@ def diff_view(change: FileChange) -> str:
     return "\n".join(lines)
 
 
-def block_rows(prepared: workflow.Prepared, soft_prepared: workflow.Prepared | None) -> list[Row]:
+def search_view(path: str, actions: list, root: Path) -> list[str]:
+    """Each SEARCH of the failed edit, every line marked by whether the file has it."""
+    edits = [e for a in actions if isinstance(a, FileEdit) and a.path == path for e in a.edits]
+    try:
+        text = resolve_path(root, path).read_text(encoding="utf-8")
+    except (PathError, OSError, UnicodeDecodeError):
+        return []
+    known = {line.rstrip() for line in text.splitlines()}
+    found = []
+    for number, edit in enumerate(edits, start=1):
+        lines = edit.search.splitlines()
+        missing = sum(1 for line in lines if line.strip() and line.rstrip() not in known)
+        found.append((number, lines, missing))
+    out = []
+    for number, lines, missing in [f for f in found if f[2]] or found:
+        state = f"{missing} line(s) not in the file" if missing else "every line is in the file"
+        out.append(f"[b]SEARCH {number} of {len(edits)}[/] [$text-muted]· {state}[/]")
+        for line in lines:
+            if not line.strip():
+                out.append("")
+            elif line.rstrip() in known:
+                out.append(f"[$text-muted]✓ {escape(line)}[/]")
+            else:
+                out.append(f"[$error]✗ {escape(line)}[/]")
+        out.append("")
+    return out
+
+
+def repair_view(item: repair.RepairItem, actions: list, root: Path) -> str:
+    todo = {
+        repair.STALE: (
+            "The file changed on disk after the chat saw it. "
+            f"{key('r')} sends the chat its current version and asks to redo the block."
+        ),
+        repair.PARSE_ERROR: f"The block is malformed. {key('r')} asks the chat to resend it.",
+        repair.APPLY_ERROR: f"{key('r')} sends the chat the current file and asks for a fix.",
+    }
+    lines = ["[b]What went wrong[/]", escape(item.message), ""]
+    if item.kind == repair.APPLY_ERROR and item.action == "file_edit" and item.path:
+        lines += search_view(item.path, actions, root)
+    lines += [
+        "[b]What to do[/]",
+        todo[item.kind],
+        f"Paste it into the chat, copy the reply, {key('Esc')} and press {key('p')}.",
+    ]
+    return "\n".join(lines)
+
+
+def block_rows(
+    prepared: workflow.Prepared, soft_prepared: workflow.Prepared | None, root: Path
+) -> list[Row]:
     soft = {e.action.path for e in prepared.plan.errors if e.kind == "soft_match"}
     soft_changes = {c.path: c for c in soft_prepared.plan.changes} if soft_prepared else {}
     rows = []
@@ -186,7 +242,7 @@ def block_rows(prepared: workflow.Prepared, soft_prepared: workflow.Prepared | N
         if not isinstance(action, Note) and action.path not in listed:
             detail = f"{escape(action.path)}\nThe file already has this content. Nothing to apply."
             line = f"{status_label('same')}   -      {escape(action.path)}"
-            rows.append(Row("same", line, detail))
+            rows.append(Row("same", line, detail, target=escape(action.path)))
     for item in prepared.errors:
         if item.kind == repair.STALE:
             status = "stale"
@@ -202,12 +258,12 @@ def block_rows(prepared: workflow.Prepared, soft_prepared: workflow.Prepared | N
                 "soft: matches only when trailing whitespace is ignored.\n"
                 "Check the diff, Space selects it, or r asks the chat to fix it."
             )
+            detail = f"{action} {escape(path)}\n{detail}"
         else:
-            detail = f"{status}: {escape(item.message)}\n\nPress r to copy a repair prompt."
-        detail = f"{action} {escape(path)}\n{detail}"
+            detail = repair_view(item, prepared.parsed.actions, root)
         pad = " " * (7 - len(status))
         line = f"{status_label(status)}{pad}{action:<7}{escape(path)}"
-        rows.append(Row(status, line, detail, change))
+        rows.append(Row(status, line, detail, change, f"{action} {escape(path)}"))
     return rows
 
 
@@ -682,6 +738,8 @@ class ReplyScreen(WabScreen):
         Binding("a", "apply", "Apply"),
         Binding("r", "repair", "Repair"),
         Binding("m", "remind", "Remind"),
+        Binding("tab", "notes", "Notes"),
+        Binding("down", "down", "Down", show=False, priority=True),
         Binding("pagedown", "scroll_diff(1)", "Diff down", show=False),
         Binding("pageup", "scroll_diff(-1)", "Diff up", show=False),
     ]
@@ -698,7 +756,8 @@ class ReplyScreen(WabScreen):
             self.soft_prepared = workflow.prepare(text, root, config, session, allow_soft=True)
         parsed = self.prepared.parsed
         self.empty = not parsed.actions and not parsed.errors
-        self.rows = [] if self.empty else block_rows(self.prepared, self.soft_prepared)
+        self.rows = [] if self.empty else block_rows(self.prepared, self.soft_prepared, root)
+        self.other = [t for t in [*self.prepared.notes, parsed.rest_text.strip()] if t]
         self.applied = False
 
     def compose(self) -> ComposeResult:
@@ -715,12 +774,7 @@ class ReplyScreen(WabScreen):
             with Vertical(id="left"):
                 blocks = SelectionList(
                     *[
-                        Selection(
-                            Content.from_markup(row.line),
-                            i,
-                            row.status == "ok",
-                            disabled=row.change is None,
-                        )
+                        Selection(Content.from_markup(row.line), i, row.status == "ok")
                         for i, row in enumerate(self.rows)
                     ],
                     id="blocks",
@@ -731,36 +785,51 @@ class ReplyScreen(WabScreen):
                     f"{key('space')} select · {key('a')} apply · {key('r')} repair"
                 )
                 yield blocks
-                other = [*self.prepared.notes, parsed.rest_text.strip()]
-                other = [text for text in other if text]
-                notes = VerticalScroll(id="other", classes="card")
-                notes.border_title = f"Notes · {len(other)}"
+                notes = Vertical(id="other", classes="card")
+                notes.border_title = f"Notes · {len(self.other)}"
+                notes.border_subtitle = f"{key('Tab')} open"
+                notes.set_class(not self.other, "empty")
                 with notes:
                     yield Static(
-                        escape("\n\n".join(other)) or "Nothing outside the blocks.",
+                        escape("\n\n".join(self.other)) or "Nothing outside the blocks.",
                         id="other-text",
                     )
             diff = VerticalScroll(id="diff", classes="card")
             diff.border_title = "No blocks" if self.empty else "Diff"
             with diff:
+                yield Static("[b]r[/]  Copy repair prompt", id="repair")
                 yield Static(id="info", classes="card")
                 yield Static(id="detail")
+            viewer = VerticalScroll(id="notes-view", classes="card")
+            viewer.border_title = f"Notes and other text · {len(self.other)}"
+            viewer.border_subtitle = f"{key('↑↓ PgUp/PgDn')} scroll · {key('Tab')} back"
+            with viewer:
+                yield Markdown(
+                    "\n\n---\n\n".join(self.other) or "_Nothing outside the blocks._",
+                    id="notes-md",
+                )
         yield Static(id="hint")
         yield Footer()
 
     def on_mount(self) -> None:
         blocks = self.query_one("#blocks", SelectionList)
-        self.query_one("#info").display = False
+        for widget_id in ("#info", "#repair", "#notes-view"):
+            self.query_one(widget_id).display = False
         if self.empty:
             self.query_one("#detail", Static).update(
                 "No blocks found.\nThe chat may have forgotten the format:\n"
-                f"press {key('m')} to copy a reminder, paste it into the chat and ask again."
+                f"press {key('m')} to copy a reminder, paste it into the chat and ask again.\n\n"
+                f"{key('Tab')} shows the whole reply."
             )
+        else:
+            blocks.highlighted = 0
+            blocks.focus()
+        self._block_hint()
+
+    def _block_hint(self) -> None:
+        if self.empty:
             self.hint(f"No blocks found. {key('m')} copies a format reminder.", error=True)
-            return
-        blocks.highlighted = 0
-        blocks.focus()
-        if self.prepared.errors:
+        elif self.prepared.errors:
             self.hint(
                 f"{key('Space')} selects, {key('a')} applies. "
                 f"Problems: {key('r')} copies a repair prompt."
@@ -783,22 +852,89 @@ class ReplyScreen(WabScreen):
     ) -> None:
         row = self.rows[event.selection_index]
         position = f"{event.selection_index + 1}/{len(self.rows)}"
+        repairable = row.change is None and row.status != "same"
         info = self.query_one("#info", Static)
-        info.display = bool(row.detail)
+        info.display = bool(row.detail) and not repairable
         info.set_classes(["card", row.status])
         info.border_title = status_label(row.status)
         info.update(row.detail)
+        self.query_one("#repair").display = repairable
         diff = self.query_one("#diff", VerticalScroll)
-        diff.border_title = diff_title(row.change) if row.change else "Details"
-        diff.border_subtitle = f"{position} · {key('PgUp/PgDn')} scroll" if row.change else position
-        self.query_one("#detail", Static).update(diff_view(row.change) if row.change else "")
+        diff.set_class(repairable, "problem")
+        if row.change:
+            diff.border_title = diff_title(row.change)
+            diff.border_subtitle = f"{position} · {key('PgUp/PgDn')} scroll"
+            body = diff_view(row.change)
+        else:
+            diff.border_title = f"{status_label(row.status)} · {row.target}"
+            diff.border_subtitle = position
+            body = row.detail if repairable else ""
+        self.query_one("#detail", Static).update(body)
         diff.scroll_home(animate=False)
 
+    def on_selection_list_selection_toggled(self, event: SelectionList.SelectionToggled) -> None:
+        row = self.rows[event.selection_index]
+        if row.change is None:
+            event.selection_list.deselect(event.selection)
+            if row.status == "same":
+                self.hint("Nothing to apply: the file already has this content.")
+            else:
+                self.hint(
+                    f"This block cannot be applied. {key('r')} copies a repair prompt.",
+                    error=True,
+                )
+
+    @property
+    def notes_open(self) -> bool:
+        return self.query_one("#notes-view").display
+
+    def action_notes(self) -> None:
+        self._show_notes(not self.notes_open)
+
+    def action_down(self) -> None:
+        blocks = self.query_one("#blocks", SelectionList)
+        last = blocks.highlighted is None or blocks.highlighted >= blocks.option_count - 1
+        if self.focused is not blocks or not last:
+            raise SkipAction()
+        self._show_notes(True)
+
+    def _show_notes(self, show: bool) -> None:
+        viewer = self.query_one("#notes-view", VerticalScroll)
+        viewer.display = show
+        self.query_one("#diff").display = not show
+        self.query_one("#other").set_class(show, "open")
+        if show:
+            viewer.scroll_home(animate=False)
+            viewer.focus()
+            self.hint(
+                f"{key('↑↓')} or {key('PgUp/PgDn')} scroll the notes. "
+                f"{key('Tab')} goes back to the blocks."
+            )
+        else:
+            self.query_one("#blocks").focus()
+            self._block_hint()
+
+    def on_descendant_focus(self, event: events.DescendantFocus) -> None:
+        if event.widget.id == "blocks" and self.notes_open:
+            self._show_notes(False)
+
+    def on_click(self, event: events.Click) -> None:
+        if event.widget is None:
+            return
+        if event.widget.id == "repair":
+            self.action_repair()
+        elif self.query_one("#other") in (event.widget, *event.widget.ancestors):
+            self._show_notes(True)
+
     def action_back(self) -> None:
-        self.dismiss(self.applied)
+        if self.notes_open:
+            self._show_notes(False)
+        else:
+            self.dismiss(self.applied)
 
     def action_scroll_diff(self, direction: int) -> None:
-        diff = self.query_one("#diff", VerticalScroll)
+        target = "#notes-view" if self.notes_open else "#diff"
+        diff = self.query_one(target, VerticalScroll)
         if direction > 0:
             diff.scroll_page_down(animate=False)
         else:

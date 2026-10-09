@@ -502,6 +502,76 @@ def test_refresh_copies_known_files(project, clipboard):
     assert "a = 1" in clipboard[0]
 
 
+NOT_FOUND = (
+    "## Why\nRenamed the counter.\n\n- run the tests\n"
+    "=== WAB:file_edit path=a.py ===\n<<<<<<< SEARCH\na = 1\nb = 5\n=======\nc = 3\n"
+    ">>>>>>> REPLACE\n=== WAB:end ===\n=== WAB:done ===\n"
+)
+
+
+def test_error_block_shows_repair_card(project, reply, clipboard):
+    reply(NOT_FOUND)
+    app = WabApp(project)
+
+    async def flow(pilot):
+        await pilot.press("escape", "p")
+        assert rows(app)[0].startswith("✗ error")
+        assert app.screen.query_one("#repair").display
+        assert app.screen.query_one("#diff").has_class("problem")
+        assert not app.screen.query_one("#info").display
+        detail = text(app, "detail")
+        assert "SEARCH block not found" in detail
+        assert "SEARCH 1 of 1" in detail
+        assert "✓ a = 1" in detail
+        assert "✗ b = 5" in detail
+        await pilot.press("space")
+        assert app.screen.query_one("#blocks", SelectionList).selected == []
+        assert "cannot be applied" in text(app, "hint")
+        await pilot.click("#repair")
+        assert "Repair prompt copied" in text(app, "hint")
+
+    run(app, flow)
+    assert "PROBLEM 1" in clipboard[0]
+
+
+def test_tab_opens_notes_viewer_and_tab_closes_it(project, reply):
+    reply(NOT_FOUND)
+    app = WabApp(project)
+
+    async def flow(pilot):
+        await pilot.press("escape", "p", "tab")
+        viewer = app.screen.query_one("#notes-view")
+        assert viewer.display
+        assert app.focused is viewer
+        assert not app.screen.query_one("#diff").display
+        assert app.screen.query_one("#other").has_class("open")
+        await pilot.press("tab")
+        assert not viewer.display
+        assert app.screen.query_one("#diff").display
+        assert app.focused.id == "blocks"
+        await pilot.press("down")
+        assert viewer.display
+        await pilot.press("escape")
+        assert isinstance(app.screen, ReplyScreen)
+        assert not viewer.display
+
+    run(app, flow)
+
+
+def test_down_moves_through_blocks_before_opening_notes(project, reply):
+    reply(TWO_WRITES)
+    app = WabApp(project)
+
+    async def flow(pilot):
+        await pilot.press("escape", "p", "down")
+        assert app.screen.query_one("#blocks", OptionList).highlighted == 1
+        assert not app.screen.query_one("#notes-view").display
+        await pilot.press("down")
+        assert app.screen.query_one("#notes-view").display
+
+    run(app, flow)
+
+
 def test_tui_does_not_import_cli():
     for path in TUI_DIR.glob("*.py"):
         for node in ast.walk(ast.parse(path.read_text())):
