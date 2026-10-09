@@ -7,6 +7,7 @@ import pytest
 
 pytest.importorskip("textual")
 
+from textual.content import Content  # noqa: E402
 from textual.widgets import Input, OptionList, SelectionList, TextArea  # noqa: E402
 
 from webai_bridge.core.session import Session, load_session, save_session  # noqa: E402
@@ -70,6 +71,18 @@ def test_status_shows_session_and_ctrl_c_twice_quits(project):
     assert app.return_code == 0
 
 
+def test_main_screen_fits_80x24(project):
+    app = WabApp(project)
+
+    async def flow(pilot):
+        assert app.theme == "tokyo-night"
+        for widget_id in ("status", "steps", "side", "task-card", "prompt", "hint"):
+            assert app.screen.query_one(f"#{widget_id}").region.height > 0, widget_id
+        assert "Context · 0/0 files" in app.screen.query_one("#side").border_title
+
+    run(app, flow)
+
+
 def test_help_opens_and_escape_closes(project):
     app = WabApp(project)
 
@@ -119,9 +132,11 @@ def test_add_file_and_build_copies_prompt(project, clipboard):
         await pilot.press(*"a.py", "enter")
         files = app.screen.query_one("#files", SelectionList)
         assert files.selected == ["a.py"]
+        assert "Not built yet" in text(app, "prompt")
         await pilot.press("b")
         assert "Prompt copied: 1 file(s)" in text(app, "hint")
-        assert "2 Reply" in text(app, "steps")
+        assert "✓ Copied" in text(app, "prompt")
+        assert "● 2 Reply" in text(app, "steps")
 
     run(app, flow)
     assert "a = 1" in clipboard[0]
@@ -274,11 +289,32 @@ def test_diff_shows_counts_and_lines(project, reply):
 
     async def flow(pilot):
         await pilot.press("escape", "p")
+        diff = app.screen.query_one("#diff")
+        assert "1/2" in str(diff.border_subtitle)
+        assert "a.py  +1 -1" in Content.from_markup(diff.border_title).plain
         detail = text(app, "detail")
-        assert "1/2" in detail
-        assert "+1 -1" in detail
         assert "-a = 1" in detail
         assert "+a = 10" in detail
+        assert not app.screen.query_one("#info").display
+
+    run(app, flow)
+
+
+def test_problem_block_shows_status_card(project, reply):
+    (project / "a.py").write_text("a = 1   \n")
+    reply(
+        "=== WAB:file_edit path=a.py ===\n<<<<<<< SEARCH\na = 1\n=======\na = 3\n"
+        ">>>>>>> REPLACE\n=== WAB:end ===\n=== WAB:done ===\n"
+    )
+    app = WabApp(project)
+
+    async def flow(pilot):
+        await pilot.press("escape", "p")
+        info = app.screen.query_one("#info")
+        assert info.display
+        assert info.has_class("soft")
+        assert "! soft" in Content.from_markup(info.border_title).plain
+        assert "trailing whitespace" in text(app, "info")
 
     run(app, flow)
 
@@ -290,6 +326,7 @@ def test_apply_selected_blocks_only(project, reply):
     async def flow(pilot):
         await pilot.press("escape", "p", "down", "space", "a")
         assert isinstance(app.screen, ConfirmScreen)
+        assert not app.screen.query_one("#dialog").has_class("danger")
         assert "a.py" in text(app, "confirm")
         assert "b.py" not in text(app, "confirm")
         await pilot.press("enter")
@@ -310,9 +347,25 @@ def test_cancel_apply_writes_nothing(project, reply):
     async def flow(pilot):
         await pilot.press("escape", "p", "a", "escape")
         assert isinstance(app.screen, ReplyScreen)
+        await pilot.press("a")
+        await pilot.click("#no")
+        assert isinstance(app.screen, ReplyScreen)
 
     run(app, flow)
     assert (project / "a.py").read_text() == "a = 1\n"
+
+
+def test_yes_chip_click_confirms(tmp_path):
+    app = WabApp(tmp_path)
+
+    async def flow(pilot):
+        await pilot.press("i")
+        await pilot.click("#yes")
+        await pilot.pause()
+        assert isinstance(app.screen, MainScreen)
+
+    run(app, flow)
+    assert (tmp_path / ".webai" / "config.toml").exists()
 
 
 def test_delete_is_named_in_confirmation(project, reply):
@@ -322,6 +375,7 @@ def test_delete_is_named_in_confirmation(project, reply):
     async def flow(pilot):
         await pilot.press("escape", "p", "a")
         assert "DELETE b.py" in text(app, "confirm")
+        assert app.screen.query_one("#dialog").has_class("danger")
         await pilot.press("enter")
 
     run(app, flow)
@@ -382,9 +436,11 @@ def test_apply_then_back_resets_main_and_undo_restores(project, reply):
         await pilot.pause()
         assert isinstance(app.screen, MainScreen)
         assert "Applied" in text(app, "hint")
-        assert "[reverse] 1 Task" in app.screen._steps()
+        assert "● 1 Task" in text(app, "steps")
+        assert "Not built yet" in text(app, "prompt")
         await pilot.press("u")
         assert isinstance(app.screen, ConfirmScreen)
+        assert app.screen.query_one("#dialog").has_class("danger")
         assert "a.py" in text(app, "confirm")
         await pilot.press("enter")
         assert "Restored 2 file(s)" in text(app, "hint")

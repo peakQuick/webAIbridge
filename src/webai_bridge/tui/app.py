@@ -2,13 +2,14 @@ import time
 from dataclasses import dataclass, replace
 from pathlib import Path
 
+from textual import events
 from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
+from textual.content import Content
 from textual.markup import escape
 from textual.screen import ModalScreen, Screen
 from textual.widgets import (
-    Collapsible,
     Footer,
     Input,
     OptionList,
@@ -35,29 +36,66 @@ from webai_bridge.core.templates import load_templates
 
 STEPS = ("Task", "Reply", "Apply")
 QUIT_WINDOW = 2.0
+THEME = "tokyo-night"
+SEP = " [$text-muted]│[/] "
+GAUGE = 6
+NOT_BUILT = "Not built yet. Type the task, [b $secondary]Esc[/], then [b $secondary]b[/] builds it."
 KEYS = (
-    ("Ctrl+C", "Quit (press twice)"),
-    ("Esc", "Back / cancel / leave the field"),
-    ("Enter", "Confirm"),
-    ("Tab", "Next field"),
-    ("?", "Help"),
-    ("b", "Build: copy the prompt"),
-    ("o", "Add a file to the context"),
-    ("t", "Pick a task template"),
-    ("Space", "Include / exclude the file"),
-    ("p", "Paste the reply from the clipboard"),
-    ("v", "Type or paste the reply by hand"),
-    ("Ctrl+Shift+V", "Paste the clipboard into a field"),
-    ("a", "Apply the selected blocks"),
-    ("PgUp/PgDn", "Scroll the diff"),
-    ("r", "Repair: copy a prompt to fix bad blocks"),
-    ("m", "Remind: copy the format reminder"),
-    ("u", "Undo the last apply"),
-    ("h", "History of applies"),
-    ("s", "Sessions: switch, new, refresh"),
-    ("n", "New session (on Sessions)"),
-    ("f", "Refresh: resend known files (on Sessions)"),
+    (
+        "Everywhere",
+        (
+            ("Ctrl+C", "Quit (press twice)"),
+            ("Esc", "Back / cancel / leave the field"),
+            ("Enter", "Confirm"),
+            ("Tab", "Next field"),
+            ("?", "Help"),
+            ("Ctrl+Shift+V", "Paste the clipboard into a field"),
+        ),
+    ),
+    (
+        "1 Task",
+        (
+            ("b", "Build: copy the prompt"),
+            ("o", "Add a file to the context"),
+            ("t", "Pick a task template"),
+            ("Space", "Include / exclude the file"),
+        ),
+    ),
+    (
+        "2 Reply",
+        (
+            ("p", "Paste the reply from the clipboard"),
+            ("v", "Type or paste the reply by hand"),
+            ("m", "Remind: copy the format reminder"),
+        ),
+    ),
+    (
+        "3 Apply",
+        (
+            ("Space", "Select / unselect the block"),
+            ("a", "Apply the selected blocks"),
+            ("PgUp/PgDn", "Scroll the diff"),
+            ("r", "Repair: copy a prompt to fix bad blocks"),
+            ("u", "Undo the last apply"),
+        ),
+    ),
+    (
+        "History and sessions",
+        (
+            ("h", "History of applies"),
+            ("s", "Sessions: switch, new, refresh"),
+            ("n", "New session (on Sessions)"),
+            ("f", "Refresh: resend known files (on Sessions)"),
+        ),
+    ),
 )
+STATUS_STYLE = {
+    "ok": ("✓", "$success"),
+    "same": ("=", "$text-muted"),
+    "error": ("✗", "$error"),
+    "stale": ("!", "$warning"),
+    "soft": ("!", "$warning"),
+}
 
 
 @dataclass(frozen=True)
@@ -72,12 +110,30 @@ def short_tokens(tokens: int) -> str:
     return f"{tokens / 1000:.1f}k" if tokens >= 1000 else str(tokens)
 
 
+def key(name: str) -> str:
+    return f"[b $secondary]{escape(name)}[/]"
+
+
+def gauge(used: int, limit: int) -> str:
+    filled = min(GAUGE, round(used / limit * GAUGE)) if limit else GAUGE
+    return "▰" * filled + "▱" * (GAUGE - filled)
+
+
+def status_label(status: str) -> str:
+    symbol, color = STATUS_STYLE[status]
+    return f"[{color}]{symbol} {status}[/]"
+
+
 def steps_bar(step: int) -> str:
-    parts = [
-        f"[reverse] {i + 1} {name} [/]" if i == step else f" {i + 1} {name} "
-        for i, name in enumerate(STEPS)
-    ]
-    return " > ".join(parts)
+    parts = []
+    for i, name in enumerate(STEPS):
+        if i < step:
+            parts.append(f"[$text-muted]✓ {i + 1} {name}[/]")
+        elif i == step:
+            parts.append(f"[b reverse $secondary] ● {i + 1} {name} [/]")
+        else:
+            parts.append(f"[$text-muted]○ {i + 1} {name}[/]")
+    return " [$text-muted]──[/] ".join(parts)
 
 
 def change_kind(change: FileChange) -> str:
@@ -91,9 +147,15 @@ def change_counts(change: FileChange) -> tuple[int, int]:
     return added, removed
 
 
-def diff_view(change: FileChange) -> str:
+def diff_title(change: FileChange) -> str:
     added, removed = change_counts(change)
-    lines = [f"{change_kind(change)} {escape(change.path)}  +{added} -{removed}", ""]
+    return (
+        f"{change_kind(change)} {escape(change.path)}  [$success]+{added}[/] [$error]-{removed}[/]"
+    )
+
+
+def diff_view(change: FileChange) -> str:
+    lines = []
     for line in change.diff.splitlines():
         if line.startswith(("+++", "---")):
             continue
@@ -116,12 +178,15 @@ def block_rows(prepared: workflow.Prepared, soft_prepared: workflow.Prepared | N
     rows = []
     for change in prepared.plan.changes:
         kind = change_kind(change)
-        rows.append(Row("ok", f"✓ ok     {kind:<7}{change.path}", "", change))
+        rows.append(
+            Row("ok", f"{status_label('ok')}     {kind:<7}{escape(change.path)}", "", change)
+        )
     listed = {c.path for c in prepared.plan.changes} | {i.path for i in prepared.errors}
     for action in prepared.parsed.actions:
         if not isinstance(action, Note) and action.path not in listed:
             detail = f"{escape(action.path)}\nThe file already has this content. Nothing to apply."
-            rows.append(Row("same", f"= same   -      {action.path}", detail))
+            line = f"{status_label('same')}   -      {escape(action.path)}"
+            rows.append(Row("same", line, detail))
     for item in prepared.errors:
         if item.kind == repair.STALE:
             status = "stale"
@@ -129,7 +194,6 @@ def block_rows(prepared: workflow.Prepared, soft_prepared: workflow.Prepared | N
             status = "soft"
         else:
             status = "error"
-        symbol = "✗" if status == "error" else "!"
         action = (item.action or "").removeprefix("file_") or "-"
         path = item.path or "(reply)"
         change = soft_changes.get(path) if status == "soft" else None
@@ -141,7 +205,9 @@ def block_rows(prepared: workflow.Prepared, soft_prepared: workflow.Prepared | N
         else:
             detail = f"{status}: {escape(item.message)}\n\nPress r to copy a repair prompt."
         detail = f"{action} {escape(path)}\n{detail}"
-        rows.append(Row(status, f"{symbol} {status:<7}{action:<7}{path}", detail, change))
+        pad = " " * (7 - len(status))
+        line = f"{status_label(status)}{pad}{action:<7}{escape(path)}"
+        rows.append(Row(status, line, detail, change))
     return rows
 
 
@@ -164,10 +230,15 @@ class HelpScreen(ModalScreen):
     BINDINGS = [Binding("escape", "dismiss", "Back")]
 
     def compose(self) -> ComposeResult:
-        lines = [f"{key:<14}{label}" for key, label in KEYS]
-        cycle = "Cycle: 1 Task (build prompt) > 2 Reply (paste answer) > 3 Apply"
-        with VerticalScroll(id="help-scroll"):
-            yield Static("\n".join(["Keys", "", *lines, "", cycle]), id="help")
+        lines = []
+        for group, keys in KEYS:
+            lines += [f"[b]{group}[/]", *(f"  {key(f'{k:<14}')}{label}" for k, label in keys), ""]
+        cycle = "Cycle: 1 Task (build prompt) ── 2 Reply (paste answer) ── 3 Apply"
+        scroll = VerticalScroll(id="help-scroll", classes="card")
+        scroll.border_title = "Keys"
+        scroll.border_subtitle = f"{key('Esc')} back"
+        with scroll:
+            yield Static("\n".join([*lines, f"[$text-muted]{cycle}[/]"]), id="help")
         yield Footer()
 
 
@@ -177,14 +248,26 @@ class ConfirmScreen(ModalScreen[bool]):
         Binding("escape", "answer(False)", "Cancel"),
     ]
 
-    def __init__(self, question: str, details: str) -> None:
+    def __init__(self, question: str, details: str, danger: bool = False) -> None:
         super().__init__()
         self.question = question
         self.details = details
+        self.danger = danger
 
     def compose(self) -> ComposeResult:
-        yield Static(f"{self.question}\n\n{self.details}\n\nEnter: yes   Esc: no", id="confirm")
+        dialog = Vertical(id="dialog", classes="card")
+        dialog.border_title = "! Confirm" if self.danger else "Confirm"
+        dialog.set_class(self.danger, "danger")
+        with dialog:
+            yield Static(f"[b]{escape(self.question)}[/]\n\n{escape(self.details)}", id="confirm")
+            with Horizontal(id="choices"):
+                yield Static("[b]Enter[/]  Yes", id="yes")
+                yield Static("[b]Esc[/]  No", id="no")
         yield Footer()
+
+    def on_click(self, event: events.Click) -> None:
+        if event.widget is not None and event.widget.id in ("yes", "no"):
+            self.dismiss(event.widget.id == "yes")
 
     def action_answer(self, answer: bool) -> None:
         self.dismiss(answer)
@@ -199,8 +282,11 @@ class AddFileScreen(ModalScreen[str | None]):
         self.paths = paths
 
     def compose(self) -> ComposeResult:
-        with Vertical(id="picker"):
-            yield Static("Add file: type to filter, Enter to add, Down to the list")
+        picker = Vertical(id="picker", classes="card")
+        picker.border_title = "Add file"
+        picker.border_subtitle = f"{key('Enter')} add · {key('↓')} list · {key('Esc')} cancel"
+        with picker:
+            yield Static("Type to filter, Enter to add, Down to the list.")
             yield Input(placeholder="path", id="filter")
             yield OptionList(id="matches")
             yield Static("", id="count")
@@ -276,34 +362,57 @@ class MainScreen(WabScreen):
         yield Static(self._steps(), id="steps")
         if self.ready:
             with Horizontal(id="body"):
-                with Vertical(id="side"):
-                    yield Static("Context files  (o adds)", classes="title")
+                side = Vertical(id="side", classes="card")
+                side.border_title = "Context"
+                side.border_subtitle = f"{key('o')} add · {key('space')} toggle"
+                with side:
                     yield SelectionList(id="files")
                 with Vertical(id="panel"):
-                    yield Select(
-                        [(name, name) for name in self.templates],
-                        prompt="Template (t)",
-                        id="template",
+                    task = Vertical(id="task-card", classes="card")
+                    task.border_title = "Task"
+                    task.border_subtitle = f"{key('t')} template · {key('Esc')} leave the field"
+                    with task:
+                        yield Select(
+                            [(name, name) for name in self.templates],
+                            prompt="Template (t)",
+                            id="template",
+                            compact=True,
+                        )
+                        yield TextArea(
+                            id="task",
+                            compact=True,
+                            placeholder="What should the AI do? Describe the task here.",
+                        )
+                    prompt = Static(NOT_BUILT, id="prompt", classes="card")
+                    prompt.border_title = "Prompt"
+                    prompt.border_subtitle = (
+                        f"{key('p')} paste · {key('v')} by hand · {key('m')} remind"
                     )
-                    yield TextArea(id="task")
+                    yield prompt
         else:
-            yield Static(
-                f"No {CONFIG_PATH} in {self.root}.\n"
-                "This folder is not a WebAI Bridge project yet.\n"
-                "Press i to initialize it here.",
-                id="empty",
-            )
+            with Vertical(id="empty-wrap"):
+                empty = Static(
+                    f"No {escape(str(CONFIG_PATH))} in {escape(str(self.root))}.\n"
+                    "This folder is not a WebAI Bridge project yet.\n"
+                    f"Press {key('i')} to initialize it here.",
+                    id="empty",
+                    classes="card",
+                )
+                empty.border_title = "! Not initialized"
+                yield empty
         yield Static(id="hint")
         yield Footer()
 
     def on_mount(self) -> None:
         if not self.ready:
-            self.hint("Not initialized. Press i to initialize, Ctrl+C to quit.")
+            self.hint(f"Not initialized. Press {key('i')} to initialize, {key('Ctrl+C')} to quit.")
             self._update_status()
             return
         self._load_files()
         self.query_one("#task").focus()
-        self.hint("Type the task. Esc leaves the field, then b builds the prompt.")
+        self.hint(
+            f"Type the task. {key('Esc')} leaves the field, then {key('b')} builds the prompt."
+        )
 
     def check_action(self, action: str, parameters: tuple) -> bool:
         if action == "init":
@@ -351,11 +460,11 @@ class MainScreen(WabScreen):
     def _open_reply(self, text: str) -> None:
         self.step = 1
         self.query_one("#steps", Static).update(self._steps())
-        self.hint("Reply parsed. p pastes a new one.")
+        self.hint(f"Reply parsed. {key('p')} pastes a new one.")
 
         def done(applied: bool | None) -> None:
             if applied:
-                self._reset("Applied. Type the next task, or u to undo.")
+                self._reset(f"Applied. Type the next task, or {key('u')} to undo.")
 
         self.app.push_screen(ReplyScreen(self.root, self.session_name, text), done)
 
@@ -372,7 +481,7 @@ class MainScreen(WabScreen):
                 paths = history.undo(self.root) or []
                 self._reset(f"Restored {len(paths)} file(s).")
 
-        self.app.push_screen(ConfirmScreen("Undo the last apply?", details), done)
+        self.app.push_screen(ConfirmScreen("Undo the last apply?", details, danger=True), done)
 
     def action_history(self) -> None:
         def done(undo: bool | None) -> None:
@@ -396,6 +505,7 @@ class MainScreen(WabScreen):
     def _reset(self, message: str) -> None:
         self.step = 0
         self.query_one("#steps", Static).update(self._steps())
+        self.query_one("#prompt", Static).update(NOT_BUILT)
         files = self.query_one("#files", SelectionList)
         files.clear_options()
         self.tokens.clear()
@@ -417,11 +527,14 @@ class MainScreen(WabScreen):
 
     def action_leave_field(self) -> None:
         self.set_focus(None)
-        self.hint("o Add file  t Template  v Reply by hand  m Format reminder")
+        self.hint(
+            f"{key('b')} build  {key('o')} add file  {key('t')} template  "
+            f"{key('v')} reply by hand  {key('m')} format reminder"
+        )
 
     def action_template(self) -> None:
         self.query_one("#template", Select).focus()
-        self.hint("Up/Down to pick a template, Enter to use it.")
+        self.hint(f"{key('Up/Down')} to pick a template, {key('Enter')} to use it.")
 
     def on_select_changed(self, event: Select.Changed) -> None:
         if event.value is Select.BLANK:
@@ -433,7 +546,10 @@ class MainScreen(WabScreen):
         task.text = self.templates[str(event.value)]
         task.focus()
         task.move_cursor(task.document.end)
-        self.hint("Fill in the template. Esc leaves the field, then b builds the prompt.")
+        self.hint(
+            f"Fill in the template. {key('Esc')} leaves the field, "
+            f"then {key('b')} builds the prompt."
+        )
 
     def action_add_file(self) -> None:
         known = set(self.tokens)
@@ -475,7 +591,13 @@ class MainScreen(WabScreen):
         skipped = f" Skipped {len(ctx.skipped)} file(s)." if ctx.skipped else ""
         self.hint(
             f"Prompt copied: {len(ctx.files)} file(s), {short_tokens(tokens)} tokens.{skipped} "
-            "Paste it into the chat, copy the reply, press p."
+            f"Paste it into the chat, copy the reply, press {key('p')}."
+        )
+        skipped = f" · skipped {len(ctx.skipped)}" if ctx.skipped else ""
+        self.query_one("#prompt", Static).update(
+            f"[$success]✓ Copied[/] {time.strftime('%H:%M')} · {len(ctx.files)} file(s) · "
+            f"{short_tokens(tokens)} tokens{skipped}\n"
+            f"Paste it into the chat, copy the reply, press {key('p')}."
         )
 
     def _config(self):
@@ -497,21 +619,29 @@ class MainScreen(WabScreen):
         self.tokens[path] = file.tokens
         if manual:
             self.added.append(path)
-        files.add_option(Selection(f"{path}  {short_tokens(file.tokens)}", path, True))
+        prompt = Content.from_markup(f"{escape(path)}  [$text-muted]{short_tokens(file.tokens)}[/]")
+        files.add_option(Selection(prompt, path, True))
         self._update_status()
         return True
 
     def _update_status(self) -> None:
         session = load_session(self.root, self.session_name)
         limit = self._config().context.max_tokens
-        text = f"WebAI Bridge  session: {session.name}  turn {session.turn}"
+        parts = ["[b $secondary]WebAI Bridge[/]", f"session: {escape(session.name)}"]
+        parts.append(f"turn {session.turn}")
         if self.ready:
             selected = self.query_one("#files", SelectionList).selected
             used = sum(self.tokens[p] for p in selected)
-            over = "  over limit" if used > limit else ""
-            text += f"  context ~{short_tokens(used)}/{short_tokens(limit)}{over}"
-            self.query_one("#status", Static).set_class(used > limit, "over")
-        self.query_one("#status", Static).update(text)
+            context_text = (
+                f"context ~{short_tokens(used)}/{short_tokens(limit)} {gauge(used, limit)}"
+            )
+            if used > limit:
+                context_text = f"[b $error]{context_text} over limit[/]"
+            parts.append(context_text)
+            self.query_one(
+                "#side"
+            ).border_title = f"Context · {len(selected)}/{len(self.tokens)} files"
+        self.query_one("#status", Static).update(SEP.join(parts))
 
     def _steps(self) -> str:
         return steps_bar(self.step)
@@ -528,9 +658,15 @@ class PasteScreen(ModalScreen[str | None]):
         self.reason = reason
 
     def compose(self) -> ComposeResult:
-        with Vertical(id="picker"):
-            yield Static(f"{self.reason}\nPaste the reply below (Ctrl+Shift+V), then Ctrl+S.")
-            yield TextArea(id="reply")
+        picker = Vertical(id="picker", classes="card")
+        picker.border_title = "Reply by hand"
+        picker.border_subtitle = f"{key('Ctrl+S')} parse · {key('Esc')} cancel"
+        with picker:
+            yield Static(
+                f"{escape(self.reason)}\nPaste the reply below "
+                f"({key('Ctrl+Shift+V')}), then {key('Ctrl+S')}."
+            )
+            yield TextArea(id="reply", compact=True)
         yield Footer()
 
     def on_mount(self) -> None:
@@ -572,41 +708,68 @@ class ReplyScreen(WabScreen):
         if not parsed.complete and not self.empty:
             yield Static(
                 "! Reply is cut off: the last block may be incomplete. "
-                "Press r to ask for the rest.",
+                f"Press {key('r')} to ask for the rest.",
                 id="banner",
             )
         with Horizontal(id="body"):
-            yield SelectionList(
-                *[
-                    Selection(row.line, i, row.status == "ok", disabled=row.change is None)
-                    for i, row in enumerate(self.rows)
-                ],
-                id="blocks",
-            )
-            with VerticalScroll(id="diff"):
+            with Vertical(id="left"):
+                blocks = SelectionList(
+                    *[
+                        Selection(
+                            Content.from_markup(row.line),
+                            i,
+                            row.status == "ok",
+                            disabled=row.change is None,
+                        )
+                        for i, row in enumerate(self.rows)
+                    ],
+                    id="blocks",
+                    classes="card",
+                )
+                blocks.border_title = f"Blocks · {len(self.rows)}"
+                blocks.border_subtitle = (
+                    f"{key('space')} select · {key('a')} apply · {key('r')} repair"
+                )
+                yield blocks
+                other = [*self.prepared.notes, parsed.rest_text.strip()]
+                other = [text for text in other if text]
+                notes = VerticalScroll(id="other", classes="card")
+                notes.border_title = f"Notes · {len(other)}"
+                with notes:
+                    yield Static(
+                        escape("\n\n".join(other)) or "Nothing outside the blocks.",
+                        id="other-text",
+                    )
+            diff = VerticalScroll(id="diff", classes="card")
+            diff.border_title = "No blocks" if self.empty else "Diff"
+            with diff:
+                yield Static(id="info", classes="card")
                 yield Static(id="detail")
-        other = [*self.prepared.notes, parsed.rest_text.strip()]
-        other = [text for text in other if text]
-        with Collapsible(title=f"Notes and other text ({len(other)})", id="other"):
-            yield Static("\n\n".join(other) or "Nothing outside the blocks.", id="other-text")
         yield Static(id="hint")
         yield Footer()
 
     def on_mount(self) -> None:
         blocks = self.query_one("#blocks", SelectionList)
+        self.query_one("#info").display = False
         if self.empty:
             self.query_one("#detail", Static).update(
                 "No blocks found.\nThe chat may have forgotten the format:\n"
-                "press m to copy a reminder, paste it into the chat and ask again."
+                f"press {key('m')} to copy a reminder, paste it into the chat and ask again."
             )
-            self.hint("No blocks found. m copies a format reminder.", error=True)
+            self.hint(f"No blocks found. {key('m')} copies a format reminder.", error=True)
             return
         blocks.highlighted = 0
         blocks.focus()
         if self.prepared.errors:
-            self.hint("Space selects, a applies. Problems: r copies a repair prompt.")
+            self.hint(
+                f"{key('Space')} selects, {key('a')} applies. "
+                f"Problems: {key('r')} copies a repair prompt."
+            )
         else:
-            self.hint("Up/Down to review, Space selects, a applies the selected blocks.")
+            self.hint(
+                f"{key('Up/Down')} to review, {key('Space')} selects, "
+                f"{key('a')} applies the selected blocks."
+            )
 
     def check_action(self, action: str, parameters: tuple) -> bool:
         if action == "repair":
@@ -620,13 +783,16 @@ class ReplyScreen(WabScreen):
     ) -> None:
         row = self.rows[event.selection_index]
         position = f"{event.selection_index + 1}/{len(self.rows)}"
-        body = row.detail
-        if row.change:
-            body = (
-                f"{row.detail}\n\n{diff_view(row.change)}" if row.detail else diff_view(row.change)
-            )
-        self.query_one("#detail", Static).update(f"{position}  {body}")
-        self.query_one("#diff", VerticalScroll).scroll_home(animate=False)
+        info = self.query_one("#info", Static)
+        info.display = bool(row.detail)
+        info.set_classes(["card", row.status])
+        info.border_title = status_label(row.status)
+        info.update(row.detail)
+        diff = self.query_one("#diff", VerticalScroll)
+        diff.border_title = diff_title(row.change) if row.change else "Details"
+        diff.border_subtitle = f"{position} · {key('PgUp/PgDn')} scroll" if row.change else position
+        self.query_one("#detail", Static).update(diff_view(row.change) if row.change else "")
+        diff.scroll_home(animate=False)
 
     def action_back(self) -> None:
         self.dismiss(self.applied)
@@ -653,12 +819,14 @@ class ReplyScreen(WabScreen):
             soft = "  (soft match)" if row.status == "soft" else ""
             lines.append(f"  {label:<7}{change.path}  +{added} -{removed}{soft}")
         details = "\n".join([*lines, "", "A backup is made first."])
+        deletes = any(change_kind(row.change) == "delete" for row in chosen)
 
         def done(yes: bool | None) -> None:
             if yes:
                 self._apply(chosen)
 
-        self.app.push_screen(ConfirmScreen(f"Apply {len(chosen)} change(s)?", details), done)
+        question = f"Apply {len(chosen)} change(s)?"
+        self.app.push_screen(ConfirmScreen(question, details, danger=deletes), done)
 
     def _apply(self, chosen: list[Row]) -> None:
         by_path = {row.change.path: row.change for row in chosen if row.status == "ok"}
@@ -679,9 +847,9 @@ class ReplyScreen(WabScreen):
         self.query_one("#blocks", SelectionList).disabled = True
         problems = sum(1 for row in self.rows if row.change is None and row.status != "same")
         summary = f"Applied {len(changes)}, skipped {len(declined)}, problems {problems}"
-        self.query_one("#status", Static).update(f"Reply  {summary}")
+        self.query_one("#status", Static).update(f"[b $secondary]Reply[/]{SEP}{summary}")
         backup = f" Backup {backup_id}." if backup_id else ""
-        self.hint(f"{summary}.{backup} Esc goes back to a new task.")
+        self.hint(f"{summary}.{backup} {key('Esc')} goes back to a new task.")
         self.refresh_bindings()
 
     def action_repair(self) -> None:
@@ -695,7 +863,7 @@ class ReplyScreen(WabScreen):
             save_session(self.root, session)
             self.hint(
                 f"Repair prompt copied: {len(items)} problem(s). "
-                "Paste it into the chat, copy the reply, Esc and press p."
+                f"Paste it into the chat, copy the reply, {key('Esc')} and press {key('p')}."
             )
 
     def action_remind(self) -> None:
@@ -706,7 +874,10 @@ class ReplyScreen(WabScreen):
     def _summary(self) -> str:
         ok = sum(1 for row in self.rows if row.status in ("ok", "same"))
         problems = len(self.rows) - ok
-        return f"Reply  {len(self.rows)} block(s): {ok} ok, {problems} need attention"
+        attention = f"[$warning]{problems} need attention[/]" if problems else "0 need attention"
+        return SEP.join(
+            ["[b $secondary]Reply[/]", f"{len(self.rows)} block(s)", f"{ok} ok", attention]
+        )
 
 
 class HistoryScreen(WabScreen):
@@ -724,14 +895,22 @@ class HistoryScreen(WabScreen):
         self.states = ["undone" if e["id"] in undone else "active" for e in self.entries]
 
     def compose(self) -> ComposeResult:
-        yield Static(f"History  {len(self.entries)} apply(s), newest first", id="status")
+        yield Static(
+            SEP.join(["[b $secondary]History[/]", f"{len(self.entries)} apply(s)", "newest first"]),
+            id="status",
+        )
         lines = [
-            f"{e['time']}  {state:<7}{len(e['paths'])} file(s)"
+            f"{e['time']}  {'✓' if state == 'active' else '↺'} {state:<7}{len(e['paths'])} file(s)"
             for e, state in zip(self.entries, self.states, strict=True)
         ]
         with Horizontal(id="body"):
-            yield OptionList(*lines, id="entries")
-            with VerticalScroll(id="diff"):
+            entries = OptionList(*lines, id="entries", classes="card")
+            entries.border_title = "Applies"
+            entries.border_subtitle = f"{key('u')} undo last · {key('Esc')} back"
+            yield entries
+            diff = VerticalScroll(id="diff", classes="card")
+            diff.border_title = "Details"
+            with diff:
                 yield Static(id="detail")
         yield Static(id="hint")
         yield Footer()
@@ -739,12 +918,12 @@ class HistoryScreen(WabScreen):
     def on_mount(self) -> None:
         if not self.entries:
             self.query_one("#detail", Static).update("No applies yet.\nApply a reply first.")
-            self.hint("Esc goes back.")
+            self.hint(f"{key('Esc')} goes back.")
             return
         entries = self.query_one("#entries", OptionList)
         entries.highlighted = 0
         entries.focus()
-        self.hint("Up/Down to review. u undoes the newest active apply.")
+        self.hint(f"{key('Up/Down')} to review. {key('u')} undoes the newest active apply.")
 
     def check_action(self, action: str, parameters: tuple) -> bool:
         if action == "dismiss" and parameters == (True,):
@@ -756,8 +935,10 @@ class HistoryScreen(WabScreen):
         files = "\n".join(f"  {escape(p)}" for p in entry["paths"])
         position = f"{event.option_index + 1}/{len(self.entries)}"
         state = self.states[event.option_index]
+        self.query_one("#diff").border_subtitle = position
         self.query_one("#detail", Static).update(
-            f"{position}  {entry['time']}  {state}\nbackup {entry['id']}\n\n{files}"
+            f"{entry['time']}  {state}\n[$text-muted]backup {entry['id']}[/]\n\n"
+            f"[b]Files[/]\n{files}"
         )
 
 
@@ -768,6 +949,11 @@ class SessionsScreen(WabScreen):
         Binding("f", "refresh", "Refresh"),
     ]
 
+    HINT = (
+        f"{key('Enter')} switches. {key('n')} new session, "
+        f"{key('f')} resends the files this chat knows."
+    )
+
     def __init__(self, root: Path, current: str) -> None:
         super().__init__()
         self.root = root
@@ -775,8 +961,14 @@ class SessionsScreen(WabScreen):
         self.names = list(dict.fromkeys([current, *list_sessions(root)]))
 
     def compose(self) -> ComposeResult:
-        yield Static("Sessions  one per open chat", id="status")
-        yield OptionList(*[self._line(name) for name in self.names], id="sessions")
+        yield Static(SEP.join(["[b $secondary]Sessions[/]", "one per open chat"]), id="status")
+        sessions = OptionList(*[self._line(name) for name in self.names], id="sessions")
+        sessions.add_class("card")
+        sessions.border_title = f"Sessions · {len(self.names)}"
+        sessions.border_subtitle = (
+            f"{key('Enter')} switch · {key('n')} new · {key('f')} refresh · {key('Esc')} back"
+        )
+        yield sessions
         yield Input(placeholder="new session name, Enter to create", id="new-name")
         yield Static(id="hint")
         yield Footer()
@@ -786,7 +978,7 @@ class SessionsScreen(WabScreen):
         sessions = self.query_one("#sessions", OptionList)
         sessions.highlighted = 0
         sessions.focus()
-        self.hint("Enter switches. n new session, f resends the files this chat knows.")
+        self.hint(self.HINT)
 
     def _line(self, name: str) -> str:
         session = load_session(self.root, name)
@@ -802,7 +994,7 @@ class SessionsScreen(WabScreen):
         if field.display:
             field.display = False
             self.query_one("#sessions").focus()
-            self.hint("Enter switches. n new session, f resends the files this chat knows.")
+            self.hint(self.HINT)
         else:
             self.dismiss(None)
 
@@ -811,7 +1003,10 @@ class SessionsScreen(WabScreen):
         field.display = True
         field.value = ""
         field.focus()
-        self.hint("Type a name (letters, digits, . _ -), Enter creates it, Esc cancels.")
+        self.hint(
+            f"Type a name (letters, digits, . _ -), {key('Enter')} creates it, "
+            f"{key('Esc')} cancels."
+        )
 
     def on_input_submitted(self, event: Input.Submitted) -> None:
         name = event.value.strip()
@@ -828,7 +1023,8 @@ class SessionsScreen(WabScreen):
 
         if name in list_sessions(self.root):
             details = f"Session '{name}' exists. Its next prompt will send the full context."
-            self.app.push_screen(ConfirmScreen(f"Reset session '{name}'?", details), create)
+            question = f"Reset session '{name}'?"
+            self.app.push_screen(ConfirmScreen(question, details, danger=True), create)
         else:
             create()
 
@@ -866,6 +1062,7 @@ class WabApp(App):
         self.quit_pressed = 0.0
 
     def on_mount(self) -> None:
+        self.theme = THEME
         self.push_screen(MainScreen(self.root, self.session_name))
 
     def action_request_quit(self) -> None:
