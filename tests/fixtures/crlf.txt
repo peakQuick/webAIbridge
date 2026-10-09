@@ -1,0 +1,5 @@
+=== WAB:file_write path=win.py ===
+line1
+line2
+=== WAB:end ===
+=== WAB:done ===

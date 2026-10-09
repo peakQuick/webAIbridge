@@ -1,0 +1,15 @@
+=== WAB:file_edit path=u.py ===
+<<<<<<< SEARCH
+def a():
+    pass
+=======
+def a():
+    return 1
+>>>>>>> REPLACE
+
+<<<<<<< SEARCH
+x = 1
+=======
+>>>>>>> REPLACE
+=== WAB:end ===
+=== WAB:done ===

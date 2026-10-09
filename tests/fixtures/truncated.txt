@@ -1,0 +1,7 @@
+```
+=== WAB:file_write path=a.py ===
+x = 1
+=== WAB:end ===
+=== WAB:file_write path=b.py ===
+def f():
+    return

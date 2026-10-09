@@ -1,0 +1,27 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "webai-bridge"
+version = "0.1.0"
+description = "Bridge between web AI chats and a local project folder"
+requires-python = ">=3.11"
+dependencies = [
+  "typer",
+  "rich",
+  "pyperclip",
+  "tiktoken",
+]
+
+[project.optional-dependencies]
+dev = ["pytest", "ruff"]
+
+[project.scripts]
+wab = "webai_bridge.cli.main:app"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/webai_bridge"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

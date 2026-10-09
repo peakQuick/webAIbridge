@@ -1,0 +1,10 @@
+=== WAB:file_move path=a.py ===
+b.py
+=== WAB:end ===
+=== WAB:file_write ===
+no path
+=== WAB:end ===
+=== WAB:file_write path=ok.py ===
+ok = True
+=== WAB:end ===
+=== WAB:done ===

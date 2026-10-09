@@ -1,0 +1,10 @@
+=== WAB:file_edit path=u.py ===
+<<<<<<< SEARCH
+x
+=======
+y
+=== WAB:end ===
+=== WAB:file_edit path=v.py ===
+just prose
+=== WAB:end ===
+=== WAB:done ===

@@ -1,0 +1,7 @@
+=== WAB:file_write path=empty.txt ===
+=== WAB:end ===
+=== WAB:note ===
+=== WAB:end ===
+=== WAB:file_delete path=x.py ===
+=== WAB:end ===
+=== WAB:done ===
