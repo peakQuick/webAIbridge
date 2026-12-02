@@ -7,7 +7,7 @@ def test_defaults_when_no_config_file(tmp_path):
     assert config.context.selectors == ("manual", "git_changed")
     assert config.context.max_tokens == 24000
     assert config.safety.max_file_kb == 512
-    assert config.safety.max_actions == 20
+    assert config.safety.max_actions == 30
 
 
 def test_values_from_file_override_defaults(tmp_path):

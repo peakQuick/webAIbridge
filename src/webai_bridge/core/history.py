@@ -11,6 +11,7 @@ BACKUPS_DIR = WEBAI_DIR / "backups"
 HISTORY_PATH = WEBAI_DIR / "history.jsonl"
 MANIFEST_NAME = "manifest.json"
 BACKUP_FILES_DIR = "files"
+BACKUP_AFTER_DIR = "after"
 
 
 def record(root: Path, backup_id: str, paths: list[str]) -> None:
@@ -31,6 +32,31 @@ def last_apply(root: Path) -> dict | None:
     undone = {e["id"] for e in entries if e["type"] == "undo"}
     pending = [e for e in entries if e["type"] == "apply" and e["id"] not in undone]
     return pending[-1] if pending else None
+
+
+def recorded_changes(
+    root: Path, backup_id: str
+) -> tuple[list[tuple[str, str | None, str | None]], bool]:
+    """(path, before, after) of each file in an apply, and whether `after` was recorded.
+
+    Backups made before `after` snapshots existed compare with the current file instead.
+    """
+    backup_dir = root / BACKUPS_DIR / backup_id
+    manifest = json.loads((backup_dir / MANIFEST_NAME).read_text(encoding="utf-8"))
+    exact = manifest.get("after", False)
+    changes = []
+    for item in manifest["files"]:
+        before_file = backup_dir / BACKUP_FILES_DIR / item["path"]
+        before = _read(before_file) if item["existed"] else None
+        after_file = backup_dir / BACKUP_AFTER_DIR / item["path"] if exact else root / item["path"]
+        changes.append((item["path"], before, _read(after_file)))
+    return changes, exact
+
+
+def _read(path: Path) -> str | None:
+    if not path.is_file():
+        return None
+    return path.read_bytes().decode("utf-8", errors="replace").replace("\r\n", "\n")
 
 
 def undo(root: Path) -> list[str] | None:

@@ -13,7 +13,7 @@ skills = []
 [safety]
 protected = []
 max_file_kb = 512
-max_actions = 20
+max_actions = 30
 """
 
 
@@ -28,7 +28,7 @@ class ContextConfig:
 class SafetyConfig:
     protected: tuple[str, ...] = ()
     max_file_kb: int = 512
-    max_actions: int = 20
+    max_actions: int = 30
 
 
 @dataclass(frozen=True)

@@ -107,7 +107,7 @@ STATUS_STYLE = {
 class Row:
     status: str  # ok | same | error | stale | soft
     line: str
-    detail: str
+    detail: str | Content
     change: FileChange | None = None
     target: str = ""
 
@@ -160,25 +160,25 @@ def diff_title(change: FileChange) -> str:
     )
 
 
-def diff_view(change: FileChange) -> str:
+def diff_view(change: FileChange) -> Content:
     lines = []
     for line in change.diff.splitlines():
         if line.startswith(("+++", "---")):
             continue
         if line.startswith("+"):
-            lines.append(f"[$success]{escape(line)}[/]")
+            lines.append(Content.styled(line, "$success"))
         elif line.startswith("-"):
-            lines.append(f"[$error]{escape(line)}[/]")
+            lines.append(Content.styled(line, "$error"))
         elif line.startswith("@@"):
-            lines.append(f"[$text-muted]{escape(line)}[/]")
+            lines.append(Content.styled(line, "$text-muted"))
         else:
-            lines.append(escape(line))
+            lines.append(Content(line))
     if not change.diff:
-        lines.append("(empty file)")
-    return "\n".join(lines)
+        lines.append(Content("(empty file)"))
+    return Content("\n").join(lines)
 
 
-def search_view(path: str, actions: list, root: Path) -> list[str]:
+def search_view(path: str, actions: list, root: Path) -> list[Content]:
     """Each SEARCH of the failed edit, every line marked by whether the file has it."""
     edits = [e for a in actions if isinstance(a, FileEdit) and a.path == path for e in a.edits]
     try:
@@ -194,19 +194,21 @@ def search_view(path: str, actions: list, root: Path) -> list[str]:
     out = []
     for number, lines, missing in [f for f in found if f[2]] or found:
         state = f"{missing} line(s) not in the file" if missing else "every line is in the file"
-        out.append(f"[b]SEARCH {number} of {len(edits)}[/] [$text-muted]· {state}[/]")
+        out.append(
+            Content.from_markup(f"[b]SEARCH {number} of {len(edits)}[/] [$text-muted]· {state}[/]")
+        )
         for line in lines:
             if not line.strip():
-                out.append("")
+                out.append(Content())
             elif line.rstrip() in known:
-                out.append(f"[$text-muted]✓ {escape(line)}[/]")
+                out.append(Content.styled(f"✓ {line}", "$text-muted"))
             else:
-                out.append(f"[$error]✗ {escape(line)}[/]")
-        out.append("")
+                out.append(Content.styled(f"✗ {line}", "$error"))
+        out.append(Content())
     return out
 
 
-def repair_view(item: repair.RepairItem, actions: list, root: Path) -> str:
+def repair_view(item: repair.RepairItem, actions: list, root: Path) -> Content:
     todo = {
         repair.STALE: (
             "The file changed on disk after the chat saw it. "
@@ -215,15 +217,17 @@ def repair_view(item: repair.RepairItem, actions: list, root: Path) -> str:
         repair.PARSE_ERROR: f"The block is malformed. {key('r')} asks the chat to resend it.",
         repair.APPLY_ERROR: f"{key('r')} sends the chat the current file and asks for a fix.",
     }
-    lines = ["[b]What went wrong[/]", escape(item.message), ""]
+    lines = [Content.from_markup("[b]What went wrong[/]"), Content(item.message), Content()]
     if item.kind == repair.APPLY_ERROR and item.action == "file_edit" and item.path:
         lines += search_view(item.path, actions, root)
     lines += [
-        "[b]What to do[/]",
-        todo[item.kind],
-        f"Paste it into the chat, copy the reply, {key('Esc')} and press {key('p')}.",
+        Content.from_markup("[b]What to do[/]"),
+        Content.from_markup(todo[item.kind]),
+        Content.from_markup(
+            f"Paste it into the chat, copy the reply, {key('Esc')} and press {key('p')}."
+        ),
     ]
-    return "\n".join(lines)
+    return Content("\n").join(lines)
 
 
 def block_rows(
@@ -238,7 +242,8 @@ def block_rows(
             Row("ok", f"{status_label('ok')}     {kind:<7}{escape(change.path)}", "", change)
         )
     listed = {c.path for c in prepared.plan.changes} | {i.path for i in prepared.errors}
-    for action in prepared.parsed.actions:
+    blocked = any(i.path is None and i.kind != repair.PARSE_ERROR for i in prepared.errors)
+    for action in [] if blocked else prepared.parsed.actions:
         if not isinstance(action, Note) and action.path not in listed:
             detail = f"{escape(action.path)}\nThe file already has this content. Nothing to apply."
             line = f"{status_label('same')}   -      {escape(action.path)}"
@@ -661,24 +666,33 @@ class MainScreen(WabScreen):
 
     def _load_files(self) -> None:
         config = self._config()
+        options = []
         for path in select_files(config.context.selectors, self.root, []):
-            self._add(path, manual=False)
+            option = self._option(path, config.safety)
+            if option:
+                options.append(option)
+        self.query_one("#files", SelectionList).add_options(options)
         self._update_status()
 
     def _add(self, path: str, manual: bool) -> bool:
-        files = self.query_one("#files", SelectionList)
-        try:
-            file = context.load_file(self.root, path, self._config().safety)
-        except ValueError as e:
-            self.hint(f"Cannot add {path}: {e}.", error=True)
+        option = self._option(path, self._config().safety)
+        if not option:
             return False
-        self.tokens[path] = file.tokens
         if manual:
             self.added.append(path)
-        prompt = Content.from_markup(f"{escape(path)}  [$text-muted]{short_tokens(file.tokens)}[/]")
-        files.add_option(Selection(prompt, path, True))
+        self.query_one("#files", SelectionList).add_option(option)
         self._update_status()
         return True
+
+    def _option(self, path: str, safety) -> Selection | None:
+        try:
+            file = context.load_file(self.root, path, safety)
+        except ValueError as e:
+            self.hint(f"Cannot add {path}: {e}.", error=True)
+            return None
+        self.tokens[path] = file.tokens
+        prompt = Content.from_markup(f"{escape(path)}  [$text-muted]{short_tokens(file.tokens)}[/]")
+        return Selection(prompt, path, True)
 
     def _update_status(self) -> None:
         session = load_session(self.root, self.session_name)
@@ -791,8 +805,9 @@ class ReplyScreen(WabScreen):
                 notes.set_class(not self.other, "empty")
                 with notes:
                     yield Static(
-                        escape("\n\n".join(self.other)) or "Nothing outside the blocks.",
+                        "\n\n".join(self.other) or "Nothing outside the blocks.",
                         id="other-text",
+                        markup=False,
                     )
             diff = VerticalScroll(id="diff", classes="card")
             diff.border_title = "No blocks" if self.empty else "Diff"
@@ -874,7 +889,14 @@ class ReplyScreen(WabScreen):
 
     def on_selection_list_selection_toggled(self, event: SelectionList.SelectionToggled) -> None:
         row = self.rows[event.selection_index]
-        if row.change is None:
+        if self.applied:
+            blocks = event.selection_list
+            if event.selection.value in blocks.selected:
+                blocks.deselect(event.selection)
+            else:
+                blocks.select(event.selection)
+            self.hint(f"Already applied. {key('Esc')} goes back to a new task.")
+        elif row.change is None:
             event.selection_list.deselect(event.selection)
             if row.status == "same":
                 self.hint("Nothing to apply: the file already has this content.")
@@ -980,12 +1002,13 @@ class ReplyScreen(WabScreen):
         session = load_session(self.root, self.session_name)
         workflow.finish(self.root, session, prepared, changes, declined)
         self.applied = True
-        self.query_one("#blocks", SelectionList).disabled = True
         problems = sum(1 for row in self.rows if row.change is None and row.status != "same")
         summary = f"Applied {len(changes)}, skipped {len(declined)}, problems {problems}"
         self.query_one("#status", Static).update(f"[b $secondary]Reply[/]{SEP}{summary}")
         backup = f" Backup {backup_id}." if backup_id else ""
-        self.hint(f"{summary}.{backup} {key('Esc')} goes back to a new task.")
+        self.hint(
+            f"{summary}.{backup} {key('Up/Down')} reviews diffs, {key('Esc')} goes to a new task."
+        )
         self.refresh_bindings()
 
     def action_repair(self) -> None:
@@ -1018,8 +1041,11 @@ class ReplyScreen(WabScreen):
 
 class HistoryScreen(WabScreen):
     BINDINGS = [
-        Binding("escape", "dismiss(False)", "Back"),
+        Binding("escape", "back", "Back"),
+        Binding("d", "diff", "Diff"),
         Binding("u", "dismiss(True)", "Undo last"),
+        Binding("pagedown", "scroll_diff(1)", "Diff down", show=False),
+        Binding("pageup", "scroll_diff(-1)", "Diff up", show=False),
     ]
 
     def __init__(self, root: Path) -> None:
@@ -1029,6 +1055,8 @@ class HistoryScreen(WabScreen):
         undone = {e["id"] for e in entries if e["type"] == "undo"}
         self.entries = [e for e in reversed(entries) if e["type"] == "apply"]
         self.states = ["undone" if e["id"] in undone else "active" for e in self.entries]
+        self.changes: list[FileChange] = []
+        self.exact = True
 
     def compose(self) -> ComposeResult:
         yield Static(
@@ -1044,38 +1072,110 @@ class HistoryScreen(WabScreen):
             entries.border_title = "Applies"
             entries.border_subtitle = f"{key('u')} undo last · {key('Esc')} back"
             yield entries
-            diff = VerticalScroll(id="diff", classes="card")
-            diff.border_title = "Details"
-            with diff:
+            with Vertical(id="right"):
                 yield Static(id="detail")
+                files = OptionList(id="files", classes="card")
+                files.border_title = "Files"
+                files.border_subtitle = f"{key('d')} diff"
+                yield files
+                diff = VerticalScroll(id="diff", classes="card")
+                with diff:
+                    yield Static(id="diff-text")
         yield Static(id="hint")
         yield Footer()
 
     def on_mount(self) -> None:
+        self.query_one("#diff").display = False
         if not self.entries:
+            self.query_one("#files").display = False
             self.query_one("#detail", Static).update("No applies yet.\nApply a reply first.")
             self.hint(f"{key('Esc')} goes back.")
             return
         entries = self.query_one("#entries", OptionList)
         entries.highlighted = 0
         entries.focus()
-        self.hint(f"{key('Up/Down')} to review. {key('u')} undoes the newest active apply.")
+        self._list_hint()
+
+    def _list_hint(self) -> None:
+        self.hint(
+            f"{key('Up/Down')} to review, {key('Tab')} to the files, {key('d')} shows a diff. "
+            f"{key('u')} undoes the newest active apply."
+        )
+
+    @property
+    def diff_open(self) -> bool:
+        return self.query_one("#diff").display
 
     def check_action(self, action: str, parameters: tuple) -> bool:
         if action == "dismiss" and parameters == (True,):
             return history.last_apply(self.root) is not None
+        if action == "diff":
+            return bool(self.changes)
         return True
 
     def on_option_list_option_highlighted(self, event: OptionList.OptionHighlighted) -> None:
+        if event.option_list.id == "files":
+            if self.diff_open:
+                self._show_diff(True)
+            return
         entry = self.entries[event.option_index]
-        files = "\n".join(f"  {escape(p)}" for p in entry["paths"])
-        position = f"{event.option_index + 1}/{len(self.entries)}"
         state = self.states[event.option_index]
-        self.query_one("#diff").border_subtitle = position
-        self.query_one("#detail", Static).update(
-            f"{entry['time']}  {state}\n[$text-muted]backup {entry['id']}[/]\n\n"
-            f"[b]Files[/]\n{files}"
+        files, self.exact = history.recorded_changes(self.root, entry["id"])
+        self.changes = [
+            FileChange(path, self.root / path, before, after) for path, before, after in files
+        ]
+        approx = (
+            "" if self.exact else "\n[$warning]old backup: diffs compare with the current files[/]"
         )
+        self.query_one(
+            "#entries"
+        ).border_subtitle = f"{event.option_index + 1}/{len(self.entries)} · {key('u')} undo last"
+        self.query_one("#detail", Static).update(
+            f"{entry['time']}  {state}  [$text-muted]backup {entry['id']}[/]{approx}"
+        )
+        file_list = self.query_one("#files", OptionList)
+        file_list.set_options(Content.from_markup(diff_title(c)) for c in self.changes)
+        file_list.highlighted = 0
+        self._show_diff(False)
+        self.refresh_bindings()
+
+    def action_diff(self) -> None:
+        self._show_diff(not self.diff_open)
+
+    def _show_diff(self, show: bool) -> None:
+        diff = self.query_one("#diff", VerticalScroll)
+        diff.display = show
+        files = self.query_one("#files", OptionList)
+        if not show:
+            self._list_hint()
+            return
+        index = files.highlighted or 0
+        change = self.changes[index]
+        diff.border_title = diff_title(change)
+        approx = "" if self.exact else " · vs current file"
+        diff.border_subtitle = (
+            f"{index + 1}/{len(self.changes)}{approx} · {key('PgUp/PgDn')} scroll · "
+            f"{key('d')} close"
+        )
+        self.query_one("#diff-text", Static).update(diff_view(change))
+        diff.scroll_home(animate=False)
+        self.hint(
+            f"{key('Up/Down')} next file, {key('PgUp/PgDn')} scroll, "
+            f"{key('d')} or {key('Esc')} closes."
+        )
+
+    def action_scroll_diff(self, direction: int) -> None:
+        diff = self.query_one("#diff", VerticalScroll)
+        if direction > 0:
+            diff.scroll_page_down(animate=False)
+        else:
+            diff.scroll_page_up(animate=False)
+
+    def action_back(self) -> None:
+        if self.diff_open:
+            self._show_diff(False)
+        else:
+            self.dismiss(False)
 
 
 class SessionsScreen(WabScreen):

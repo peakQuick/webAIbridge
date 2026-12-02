@@ -68,3 +68,4 @@ wab undo                      # если что-то не так
 - [docs/tui.md](docs/tui.md): экраны и клавиши `wab-tui`
 - [docs/config.md](docs/config.md): `.webai/config.toml` и что лежит в `.webai/`
 - [docs/protocol.md](docs/protocol.md): формат ответа ИИ
+- [docs/git.md](docs/git.md): автовыбор файлов через git и как работать с git вместе с WAB

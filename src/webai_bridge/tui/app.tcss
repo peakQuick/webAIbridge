@@ -191,6 +191,23 @@ HelpScreen, ConfirmScreen, AddFileScreen, PasteScreen {
     height: 1fr;
 }
 
+#right {
+    width: 1fr;
+}
+
+#right #detail {
+    height: auto;
+}
+
+#files {
+    height: auto;
+    max-height: 1fr;
+}
+
+#right #diff {
+    height: 2fr;
+}
+
 #sessions {
     width: 1fr;
     height: 1fr;

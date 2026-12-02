@@ -11,7 +11,7 @@ skills = []
 [safety]
 protected = []
 max_file_kb = 512
-max_actions = 20
+max_actions = 30
 ```
 
 ## `[context]`

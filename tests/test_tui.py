@@ -319,6 +319,26 @@ def test_problem_block_shows_status_card(project, reply):
     run(app, flow)
 
 
+def test_unclosed_brackets_do_not_break_views(project, reply):
+    reply(
+        '=== WAB:file_write path=a.py ===\nx = " x[/"\nre = r"[/a-z"\n=== WAB:end ===\n'
+        "=== WAB:file_edit path=b.py ===\n<<<<<<< SEARCH\ny = '[/'\n=======\ny = 1\n"
+        ">>>>>>> REPLACE\n=== WAB:end ===\n=== WAB:done ===\nNote with [/ inside.\n"
+    )
+    app = WabApp(project)
+
+    async def flow(pilot):
+        await pilot.press("escape", "p")
+        assert '+x = " x[/"' in text(app, "detail")
+        await pilot.press("down")
+        assert "✗ y = '[/'" in text(app, "detail")
+        assert "[/ inside" in text(app, "other-text")
+        await pilot.press("up", "a", "enter", "escape", "h", "tab", "d")
+        assert 're = r"[/a-z"' in text(app, "diff-text")
+
+    run(app, flow)
+
+
 def test_apply_selected_blocks_only(project, reply):
     reply(TWO_WRITES)
     app = WabApp(project)
@@ -332,6 +352,11 @@ def test_apply_selected_blocks_only(project, reply):
         await pilot.press("enter")
         await pilot.pause()
         assert "Applied 1, skipped 1" in text(app, "hint")
+        await pilot.press("up")
+        assert "a.py" in Content.from_markup(app.screen.query_one("#diff").border_title).plain
+        await pilot.press("space")
+        assert "Already applied" in text(app, "hint")
+        assert app.screen.query_one("#blocks", SelectionList).selected == [0]
 
     run(app, flow)
     assert (project / "a.py").read_text() == "a = 10\n"
@@ -463,7 +488,19 @@ def test_history_lists_applies(project, reply):
         assert "active" in str(
             app.screen.query_one("#entries", OptionList).get_option_at_index(0).prompt
         )
-        assert "a.py" in text(app, "detail")
+        files = app.screen.query_one("#files", OptionList)
+        assert "a.py" in str(files.get_option_at_index(0).prompt)
+        assert not app.screen.query_one("#diff").display
+        await pilot.press("tab", "d")
+        assert app.screen.query_one("#diff").display
+        assert "+a = 10" in text(app, "diff-text")
+        await pilot.press("down")
+        assert "+b = 20" in text(app, "diff-text")
+        await pilot.press("d")
+        assert not app.screen.query_one("#diff").display
+        await pilot.press("d", "escape")
+        assert isinstance(app.screen, HistoryScreen)
+        assert not app.screen.query_one("#diff").display
         await pilot.press("u")
         assert isinstance(app.screen, ConfirmScreen)
 

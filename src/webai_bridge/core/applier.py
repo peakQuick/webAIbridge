@@ -170,11 +170,16 @@ def _write_backup(plan: Plan, root: Path, backup_id: str) -> None:
             copy = backup_dir / history.BACKUP_FILES_DIR / change.path
             copy.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(change.target, copy)
+        if change.after is not None:
+            after = backup_dir / history.BACKUP_AFTER_DIR / change.path
+            after.parent.mkdir(parents=True, exist_ok=True)
+            after.write_text(change.after, encoding="utf-8")
         files.append({"path": change.path, "existed": existed})
     manifest = backup_dir / history.MANIFEST_NAME
     manifest.parent.mkdir(parents=True, exist_ok=True)
     manifest.write_text(
-        json.dumps({"files": files}, ensure_ascii=False, indent=2), encoding="utf-8"
+        json.dumps({"files": files, "after": True}, ensure_ascii=False, indent=2),
+        encoding="utf-8",
     )
 
 

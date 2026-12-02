@@ -200,3 +200,22 @@ def test_history_records_apply_and_undo(root):
 def test_path_escape_is_a_plan_error(root):
     plan = build_plan([FileWrite("../evil.py", "x")], root)
     assert [e.kind for e in plan.errors] == ["path"]
+
+
+def test_recorded_changes_survive_later_edits(root):
+    (root / "a.py").write_text("1\n")
+    (root / "gone.py").write_text("bye\n")
+    backup_id = apply_plan(build_plan([edit("a.py", "1", "2"), FileDelete("gone.py")], root), root)
+    (root / "a.py").write_text("3\n")
+    changes, exact = history.recorded_changes(root, backup_id)
+    assert exact
+    assert changes == [("a.py", "1\n", "2\n"), ("gone.py", "bye\n", None)]
+
+
+def test_old_backup_compares_with_current_file(root):
+    (root / "a.py").write_text("1\n")
+    backup_id = apply_plan(build_plan([edit("a.py", "1", "2")], root), root)
+    manifest = root / history.BACKUPS_DIR / backup_id / history.MANIFEST_NAME
+    manifest.write_text('{"files": [{"path": "a.py", "existed": true}]}')
+    (root / "a.py").write_text("3\n")
+    assert history.recorded_changes(root, backup_id) == ([("a.py", "1\n", "3\n")], False)
