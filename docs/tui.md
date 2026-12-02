@@ -16,12 +16,13 @@ keybinding footer. Press `?` at any time for the full key list.
   area. Templates only fill an empty task field (or replace an unmodified template). Press `Esc`
   to leave the field.
 - Card **Prompt**: shows whether the prompt is built (timestamp, file count, tokens, skipped count).
-- `b` builds the prompt and copies it to the clipboard.
+- `Ctrl+B` builds the prompt directly from the task field (or `Esc`, then `b`), copying it to the
+  clipboard. Editing the task after building returns the step indicator to `1 Task`.
 - `u` opens a confirmation dialog to undo the last apply.
 
 ## 2 Reply
 
-- `p` pastes the reply from the clipboard.
+- `Ctrl+P` (or `p` outside text fields) pastes the reply from the clipboard.
 - `v` opens a text box to paste or type the reply manually (`Ctrl+S` parses it).
 - `m` copies the format reminder if the AI replied outside the protocol.
 
@@ -37,7 +38,7 @@ right pane shows the selected block's diff.
   `SEARCH` lines matched (`✓`) or missed (`✗`). `r` copies a repair prompt.
 - `Tab` or `↓` on the last block opens AI notes full-size. `Tab` or `Esc` closes them.
 - After applying, the list remains inspectable: `↑↓` browse diffs, while block selection is
-  locked (`Esc` returns to 1 Task).
+  locked (`Esc` clears the task field and returns to `1 Task`, ready for `u` to undo or a new task).
 
 ## Other screens
 

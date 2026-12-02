@@ -460,9 +460,10 @@ def test_apply_then_back_resets_main_and_undo_restores(project, reply):
     app = WabApp(project)
 
     async def flow(pilot):
-        await pilot.press("escape", "p", "a", "enter", "escape")
+        await pilot.press(*"fix it", "escape", "p", "a", "enter", "escape")
         await pilot.pause()
         assert isinstance(app.screen, MainScreen)
+        assert app.screen.query_one("#task", TextArea).text == ""
         assert "Applied" in text(app, "hint")
         assert "● 1 Task" in text(app, "steps")
         assert "Not built yet" in text(app, "prompt")
@@ -608,6 +609,36 @@ def test_down_moves_through_blocks_before_opening_notes(project, reply):
         assert not app.screen.query_one("#notes-view").display
         await pilot.press("down")
         assert app.screen.query_one("#notes-view").display
+
+    run(app, flow)
+
+
+def test_ctrl_b_builds_directly_from_task_and_ctrl_p_pastes(project, clipboard, reply):
+    reply(TWO_WRITES)
+    app = WabApp(project)
+
+    async def flow(pilot):
+        await pilot.press(*"fix a", "ctrl+b")
+        assert "TASK\nfix a" in clipboard[0]
+        assert "● 2 Reply" in text(app, "steps")
+        assert app.focused is None
+        app.screen.query_one("#task", TextArea).focus()
+        await pilot.press("ctrl+p")
+        assert isinstance(app.screen, ReplyScreen)
+
+    run(app, flow)
+
+
+def test_editing_task_after_build_resets_step_to_task(project, clipboard):
+    app = WabApp(project)
+
+    async def flow(pilot):
+        await pilot.press(*"fix a", "ctrl+b")
+        assert "● 2 Reply" in text(app, "steps")
+        app.screen.query_one("#task", TextArea).focus()
+        await pilot.press(*" more")
+        assert "● 1 Task" in text(app, "steps")
+        assert "Not built yet" in text(app, "prompt")
 
     run(app, flow)
 

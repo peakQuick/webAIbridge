@@ -42,7 +42,10 @@ QUIT_WINDOW = 2.0
 THEME = "tokyo-night"
 SEP = " [$text-muted]│[/] "
 GAUGE = 6
-NOT_BUILT = "Not built yet. Type the task, [b $secondary]Esc[/], then [b $secondary]b[/] builds it."
+NOT_BUILT = (
+    "Not built yet. Press [b $secondary]Ctrl+B[/] "
+    "(or [b $secondary]Esc[/], [b $secondary]b[/]) to build."
+)
 KEYS = (
     (
         "Everywhere",
@@ -58,7 +61,7 @@ KEYS = (
     (
         "1 Task",
         (
-            ("b", "Build: copy the prompt"),
+            ("Ctrl+B / b", "Build: copy the prompt"),
             ("o", "Add a file to the context"),
             ("t", "Pick a task template"),
             ("Space", "Include / exclude the file"),
@@ -68,7 +71,7 @@ KEYS = (
     (
         "2 Reply",
         (
-            ("p", "Paste the reply from the clipboard"),
+            ("Ctrl+P / p", "Paste the reply from the clipboard"),
             ("v", "Type or paste the reply by hand (Ctrl+S to parse)"),
             ("m", "Remind: copy the format reminder"),
         ),
@@ -394,6 +397,8 @@ class AddFileScreen(ModalScreen[str | None]):
 
 class MainScreen(WabScreen):
     BINDINGS = [
+        Binding("ctrl+b", "build", "Build", priority=True, show=False),
+        Binding("ctrl+p", "paste", "Paste", priority=True, show=False),
         Binding("b", "build", "Build"),
         Binding("p", "paste", "Paste"),
         Binding("v", "type_reply", "By hand", show=False),
@@ -433,7 +438,9 @@ class MainScreen(WabScreen):
                 with Vertical(id="panel"):
                     task = Vertical(id="task-card", classes="card")
                     task.border_title = "Task"
-                    task.border_subtitle = f"{key('t')} template · {key('Esc')} leave the field"
+                    task.border_subtitle = (
+                        f"{key('Ctrl+B')} build · {key('t')} template · {key('Esc')} leave"
+                    )
                     with task:
                         yield Select(
                             [(name, name) for name in self.templates],
@@ -449,7 +456,7 @@ class MainScreen(WabScreen):
                     prompt = Static(NOT_BUILT, id="prompt", classes="card")
                     prompt.border_title = "Prompt"
                     prompt.border_subtitle = (
-                        f"{key('p')} paste · {key('v')} by hand · {key('m')} remind"
+                        f"{key('Ctrl+P')}/{key('p')} paste · {key('v')} by hand · {key('m')} remind"
                     )
                     yield prompt
         else:
@@ -474,7 +481,8 @@ class MainScreen(WabScreen):
         self._load_files()
         self.query_one("#task").focus()
         self.hint(
-            f"Type the task. {key('Esc')} leaves the field, then {key('b')} builds the prompt."
+            f"Type the task, then {key('Ctrl+B')} builds the prompt "
+            f"(or {key('Esc')}, {key('b')})."
         )
 
     def check_action(self, action: str, parameters: tuple) -> bool:
@@ -527,7 +535,7 @@ class MainScreen(WabScreen):
 
         def done(applied: bool | None) -> None:
             if applied:
-                self._reset(f"Applied. Type the next task, or {key('u')} to undo.")
+                self._reset(f"Applied. Type the next task, or {key('u')} to undo.", clear_task=True)
 
         self.app.push_screen(ReplyScreen(self.root, self.session_name, text), done)
 
@@ -565,10 +573,18 @@ class MainScreen(WabScreen):
 
         self.app.push_screen(SessionsScreen(self.root, self.session_name), done)
 
-    def _reset(self, message: str) -> None:
+    def on_text_area_changed(self, event: TextArea.Changed) -> None:
+        if event.text_area.id == "task" and self.step != 0:
+            self.step = 0
+            self.query_one("#steps", Static).update(self._steps())
+            self.query_one("#prompt", Static).update(NOT_BUILT)
+
+    def _reset(self, message: str, clear_task: bool = False) -> None:
         self.step = 0
         self.query_one("#steps", Static).update(self._steps())
         self.query_one("#prompt", Static).update(NOT_BUILT)
+        if clear_task:
+            self.query_one("#task", TextArea).text = ""
         files = self.query_one("#files", SelectionList)
         files.clear_options()
         self.tokens.clear()
@@ -577,6 +593,7 @@ class MainScreen(WabScreen):
         for path in added:
             if (self.root / path).is_file():
                 self._add(path, manual=True)
+        self.set_focus(None)
         self.hint(message)
 
     def action_init(self) -> None:
@@ -632,7 +649,7 @@ class MainScreen(WabScreen):
     def action_build(self) -> None:
         task = self.query_one("#task", TextArea).text.strip()
         if not task:
-            self.hint("Task is empty. Type what the AI should do, then press b.", error=True)
+            self.hint("Task is empty. Type what the AI should do, then press Ctrl+B.", error=True)
             self.query_one("#task").focus()
             return
         files = self.query_one("#files", SelectionList)
@@ -650,6 +667,7 @@ class MainScreen(WabScreen):
         tokens = context.record_prompt(self.root, session, ctx, prompt)
         self.step = 1
         self.query_one("#steps", Static).update(self._steps())
+        self.set_focus(None)
         self._update_status()
         skipped = f" Skipped {len(ctx.skipped)} file(s)." if ctx.skipped else ""
         self.hint(
