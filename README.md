@@ -1,35 +1,35 @@
 # WebAI Bridge
 
-Мост между веб-чатом с ИИ (ChatGPT, Claude, Gemini и т.п.) и локальной папкой проекта.
-WAB собирает промпт с файлами проекта и копирует его в буфер. Ты вставляешь его в чат,
-копируешь ответ, и WAB показывает дифф и применяет правки к файлам с бэкапом и undo.
+A bridge between web AI chats (ChatGPT, Claude, Gemini, etc.) and a local project folder.
+WAB builds a prompt with your project files and copies it to the clipboard. You paste it into
+the chat, copy the reply, and WAB shows a diff and applies edits to your files with backups and undo.
 
 ```
-wab build "задача" → вставить в чат → скопировать ответ → wab apply
+wab build "task" → paste into chat → copy reply → wab apply
 ```
 
-## Требования
+## Requirements
 
 - Python 3.11+
-- git (необязательно: без него не работает автоподбор изменённых файлов)
-- Доступ к буферу обмена: на Linux нужен `wl-clipboard` (Wayland) или `xclip`/`xsel` (X11)
+- `git` (optional: without it, auto-selecting changed files is disabled)
+- Clipboard access: on Linux, `wl-clipboard` (Wayland) or `xclip`/`xsel` (X11) is required
+- Exact token counting uses `tiktoken` (downloads its vocabulary on first online run; falls back to an offline character-based estimate if unavailable)
 
-## Установка
+## Installation
 
-### Для использования: pipx
+### For daily use: pipx
 
-Команды `wab` и `wab-tui` доступны из любой папки, venv активировать не нужно.
+The `wab` and `wab-tui` commands are available from any folder without activating a venv.
 
 ```bash
-sudo pacman -S python-pipx        # или: pip install --user pipx
-pipx install -e "/путь/к/WebAIBridge[tui]"
+sudo pacman -S python-pipx        # or: pip install --user pipx
+pipx install -e "/path/to/WebAIBridge[tui]"
 ```
 
-С флагом `-e` правки в исходниках подхватываются сразу. Если менялся `pyproject.toml`
-(зависимости, команды), выполни `pipx reinstall webai-bridge`. Удаление:
-`pipx uninstall webai-bridge`.
+With `-e`, source changes take effect immediately. If `pyproject.toml` changes (dependencies,
+entry points), run `pipx reinstall webai-bridge`. To uninstall: `pipx uninstall webai-bridge`.
 
-### Для разработки: venv
+### For development: venv
 
 ```bash
 python -m venv venv
@@ -37,35 +37,35 @@ source venv/bin/activate
 pip install -e ".[tui,dev]"
 ```
 
-Проверки:
+Checks:
 
 ```bash
 ruff check
 pytest -q
 ```
 
-## Быстрый старт
+## Quick start
 
 ```bash
-cd мой-проект
-wab init                      # создаёт .webai/config.toml
-wab-tui                       # интерактивный режим
+cd my-project
+wab init                      # creates .webai/config.toml
+wab-tui                       # interactive mode
 ```
 
-Или из командной строки:
+Or from the command line:
 
 ```bash
-wab build "Почини деление на ноль в calc" src/calc.py
-# вставь промпт в чат, скопируй ответ целиком
-wab apply                     # показывает дифф и спрашивает подтверждение
-wab undo                      # если что-то не так
+wab build "Fix division by zero in calc" src/calc.py
+# paste prompt into chat, copy the full reply
+wab apply                     # shows diff and asks for confirmation
+wab undo                      # if something goes wrong
 ```
 
-## Документация
+## Documentation
 
-- [docs/usage.md](docs/usage.md): рабочий цикл, сессии, repair и undo
-- [docs/cli.md](docs/cli.md): все команды `wab`
-- [docs/tui.md](docs/tui.md): экраны и клавиши `wab-tui`
-- [docs/config.md](docs/config.md): `.webai/config.toml` и что лежит в `.webai/`
-- [docs/protocol.md](docs/protocol.md): формат ответа ИИ
-- [docs/git.md](docs/git.md): автовыбор файлов через git и как работать с git вместе с WAB
+- [docs/usage.md](docs/usage.md): workflow, sessions, repair, and undo
+- [docs/cli.md](docs/cli.md): all `wab` commands
+- [docs/tui.md](docs/tui.md): `wab-tui` screens and keybindings
+- [docs/config.md](docs/config.md): `.webai/config.toml` and `.webai/` contents
+- [docs/protocol.md](docs/protocol.md): AI reply format
+- [docs/git.md](docs/git.md): git auto-selection and using git alongside WAB

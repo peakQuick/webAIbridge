@@ -62,13 +62,14 @@ KEYS = (
             ("o", "Add a file to the context"),
             ("t", "Pick a task template"),
             ("Space", "Include / exclude the file"),
+            ("u", "Undo the last apply"),
         ),
     ),
     (
         "2 Reply",
         (
             ("p", "Paste the reply from the clipboard"),
-            ("v", "Type or paste the reply by hand"),
+            ("v", "Type or paste the reply by hand (Ctrl+S to parse)"),
             ("m", "Remind: copy the format reminder"),
         ),
     ),
@@ -81,13 +82,14 @@ KEYS = (
             ("Tab", "Notes: open full size, Tab again goes back"),
             ("↓", "On the last block: open the notes"),
             ("r", "Repair: copy a prompt to fix bad blocks"),
-            ("u", "Undo the last apply"),
         ),
     ),
     (
         "History and sessions",
         (
             ("h", "History of applies"),
+            ("d", "Show diff for the selected file (on History)"),
+            ("u", "Undo the newest active apply (on History)"),
             ("s", "Sessions: switch, new, refresh"),
             ("n", "New session (on Sessions)"),
             ("f", "Refresh: resend known files (on Sessions)"),

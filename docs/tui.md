@@ -1,55 +1,61 @@
 # `wab-tui`
 
-Интерактивный режим для того же цикла Task → Reply → Apply. Запускай из корня проекта.
-Если `.webai/` нет, TUI предложит создать его клавишей `i`.
+Interactive terminal UI for the **Task → Reply → Apply** workflow. Run it from the project root.
+If `.webai/` does not exist yet, the TUI offers to initialize it with `i`. (`wab-tui` does not
+take a `-s` CLI flag; switch sessions inside the app with `s`.)
 
-Сверху строка статуса: сессия, номер хода, заполнение контекста. Под ней индикатор шагов
-`✓ 1 Task ── ● 2 Reply ── ○ 3 Apply`. Внизу подсказка, что делать дальше, и футер с клавишами.
-`?` открывает полный список клавиш.
+The top status bar shows the active session, turn count, and context budget gauge. Below it is
+the step indicator `✓ 1 Task ── ● 2 Reply ── ○ 3 Apply`. At the bottom are a contextual hint and
+keybinding footer. Press `?` at any time for the full key list.
 
 ## 1 Task
 
-- Слева карточка **Context**: файлы, которые пойдут в промпт. `Space` включает или
-  выключает файл, `o` добавляет файл через поиск.
-- Справа карточка **Task**: шаблон (`t`: bugfix, feature, refactor) и поле задачи.
-  `Esc` выходит из поля.
-- Карточка **Prompt** показывает, собран ли промпт: время, число файлов, токены, пропущенные.
-- `b` собирает промпт и копирует его в буфер.
+- Left card **Context**: files that will go into the prompt. `Space` toggles a file on or off,
+  `o` opens a filterable picker to add a file.
+- Right card **Task**: task templates (`t`: `bugfix`, `feature`, `refactor`) and the task text
+  area. Templates only fill an empty task field (or replace an unmodified template). Press `Esc`
+  to leave the field.
+- Card **Prompt**: shows whether the prompt is built (timestamp, file count, tokens, skipped count).
+- `b` builds the prompt and copies it to the clipboard.
+- `u` opens a confirmation dialog to undo the last apply.
 
 ## 2 Reply
 
-- `p` вставляет ответ из буфера.
-- `v` открывает поле, куда ответ можно вставить или набрать руками.
-- `m` копирует напоминание формата, если ИИ ответил не по протоколу.
+- `p` pastes the reply from the clipboard.
+- `v` opens a text box to paste or type the reply manually (`Ctrl+S` parses it).
+- `m` copies the format reminder if the AI replied outside the protocol.
 
 ## 3 Apply
 
-Слева список блоков со статусами (`✓ ok`, `= same`, `! soft`, `! stale`, `✗ error`),
-справа дифф выбранного блока.
+Left pane lists parsed blocks with statuses (`✓ ok`, `= same`, `! soft`, `! stale`, `✗ error`);
+right pane shows the selected block's diff.
 
-- `Space` выбирает блок, `a` применяет выбранные. Перед удалением файлов появляется красный диалог.
-- `PgUp/PgDn` прокручивают дифф.
-- У проблемного блока вместо диффа показывается карточка ошибки: что пошло не так и какие
-  строки SEARCH нашлись (`✓`), а какие нет (`✗`). `r` копирует repair-промпт.
-- `Tab` или `↓` на последнем блоке открывает заметки ИИ на всю панель. `Tab` или `Esc` закрывает их.
-- `u` откатывает последний apply. Диалог показывает, какие файлы будут восстановлены.
-- После apply список остаётся доступен: `↑↓` листают диффы, выбор блоков заблокирован.
+- `Space` selects or deselects a block, `a` applies selected blocks. Deletions show a red
+  confirmation dialog.
+- `PgUp/PgDn` scrolls the diff (or notes when open).
+- For problem blocks, instead of a diff, a status card explains what went wrong and shows which
+  `SEARCH` lines matched (`✓`) or missed (`✗`). `r` copies a repair prompt.
+- `Tab` or `↓` on the last block opens AI notes full-size. `Tab` or `Esc` closes them.
+- After applying, the list remains inspectable: `↑↓` browse diffs, while block selection is
+  locked (`Esc` returns to 1 Task).
 
-## Другие экраны
+## Other screens
 
-- `h`: **History**. Слева список apply (`✓ active` / `↺ undone`), справа его файлы.
-  `Tab` переходит к файлам, `d` открывает дифф выбранного файла (`↑↓` листают файлы,
-  `PgUp/PgDn` прокручивают), `d` или `Esc` закрывают. У старых бэкапов, где снимка «после»
-  нет, дифф строится относительно текущего файла.
-- `s`: **Sessions**. `Enter` переключает сессию, `n` создаёт новую, `f` делает refresh.
+- `h`: **History**. Left pane lists applies (`✓ active` / `↺ undone`), right pane lists files.
+  `Tab` moves to the file list, `d` opens the diff for the selected file (`↑↓` switch files,
+  `PgUp/PgDn` scroll), `d` or `Esc` closes it, and `u` undoes the newest active apply. For old
+  backups that lack an `after` snapshot, diffs compare against the current file on disk.
+- `s`: **Sessions**. `Enter` switches sessions, `n` creates a new session (entering an existing
+  name prompts to reset it), and `f` sends a refresh for the current session (if it has already
+  seen files).
 
-## Везде
+## Everywhere
 
-| Клавиша | Действие |
+| Key | Action |
 |---|---|
-| `Ctrl+C` дважды | Выход |
-| `Esc` | Назад / отмена / выйти из поля |
-| `Enter` | Подтвердить |
-| `Tab` | Следующее поле |
-| `?` | Помощь |
-| `Ctrl+Shift+V` | Вставить буфер в поле |
+| `Ctrl+C` twice | Quit |
+| `Esc` | Back / cancel / leave field |
+| `Enter` | Confirm |
+| `Tab` | Next field |
+| `?` | Help |
+| `Ctrl+Shift+V` | Paste clipboard into focused field |

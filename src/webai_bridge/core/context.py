@@ -39,7 +39,10 @@ class Context:
 
 @cache
 def _encoding():
-    return tiktoken.get_encoding("cl100k_base")
+    try:
+        return tiktoken.get_encoding("cl100k_base")
+    except OSError:
+        return None
 
 
 def hash_bytes(data: bytes) -> str:
@@ -47,7 +50,10 @@ def hash_bytes(data: bytes) -> str:
 
 
 def count_tokens(text: str) -> int:
-    return len(_encoding().encode(text, disallowed_special=()))
+    encoding = _encoding()
+    if encoding is None:
+        return (len(text) + 3) // 4
+    return len(encoding.encode(text, disallowed_special=()))
 
 
 def build_context(root: Path, config: Config, session: Session, manual_files: list[str]) -> Context:

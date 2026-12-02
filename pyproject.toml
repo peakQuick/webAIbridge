@@ -6,6 +6,7 @@ build-backend = "hatchling.build"
 name = "webai-bridge"
 version = "0.1.0"
 description = "Bridge between web AI chats and a local project folder"
+license = { file = "LICENSE" }
 requires-python = ">=3.11"
 dependencies = [
   "typer",

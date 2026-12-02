@@ -266,3 +266,35 @@ def test_session_roundtrip_and_name_validation(root):
     assert load_session(root, "fresh") == Session(name="fresh")
     with pytest.raises(ValueError, match="invalid session name"):
         load_session(root, "../evil")
+
+
+def test_count_tokens_falls_back_offline_and_caches(monkeypatch):
+    import tiktoken
+
+    calls = 0
+
+    def fail(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        raise OSError("offline")
+
+    context._encoding.cache_clear()
+    monkeypatch.setattr(tiktoken, "get_encoding", fail)
+
+    assert context.count_tokens("") == 0
+    assert context.count_tokens("hello world") == 3
+    assert context.count_tokens("abcd") == 1
+    assert calls == 1
+
+
+def test_count_tokens_uses_tiktoken_when_available(monkeypatch):
+    import tiktoken
+
+    class FakeEncoding:
+        def encode(self, text: str, disallowed_special=()):
+            return text.split()
+
+    context._encoding.cache_clear()
+    monkeypatch.setattr(tiktoken, "get_encoding", lambda name: FakeEncoding())
+
+    assert context.count_tokens("one two three") == 3

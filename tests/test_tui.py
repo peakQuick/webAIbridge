@@ -89,7 +89,10 @@ def test_help_opens_and_escape_closes(project):
     async def flow(pilot):
         await pilot.press("escape", "question_mark")
         assert isinstance(app.screen, HelpScreen)
-        assert "Ctrl+C" in text(app, "help")
+        help_text = text(app, "help")
+        assert "Ctrl+C" in help_text
+        assert "Show diff" in help_text
+        assert "Undo" in help_text
         await pilot.press("escape")
         assert not isinstance(app.screen, HelpScreen)
 
